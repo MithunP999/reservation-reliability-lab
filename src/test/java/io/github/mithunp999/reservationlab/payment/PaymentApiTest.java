@@ -68,7 +68,20 @@ class PaymentApiTest extends ApiTestBase {
 		assertThat(gateway.calls()).isEmpty();
 	}
 
-	@Test 
+	@Test
+	@Story("Illegal state")
+	@DisplayName("Cancelling while PAYMENT_PENDING returns 409: the money may still arrive")
+	void cancelPaymentPendingReturns409() {
+		String id = createHeld();
+		pay(id, VALID).then().statusCode(201);
+
+		given().post("/bookings/{id}/cancel", id).then().statusCode(409)
+				.body("code", equalTo("ILLEGAL_TRANSITION"));
+
+		assertStatus(id, "PAYMENT_PENDING");
+	}
+
+	@Test
 	@Story("Illegal state")
 	@DisplayName("Paying after the hold has expired returns 409 and never calls the gateway")
 	void payExpiredReturns409WithoutGatewayCall() {

@@ -14,6 +14,7 @@ import org.springframework.context.annotation.Import;
 
 import io.github.mithunp999.reservationlab.booking.InMemoryBookingRepository;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore;
+import io.github.mithunp999.reservationlab.webhook.ProcessedEvents;
 import io.qameta.allure.restassured.AllureRestAssured;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
@@ -28,7 +29,7 @@ import io.restassured.response.Response;
 public abstract class ApiTestSupport {
 
 	@LocalServerPort
-	int port;
+	protected int port;
 
 	@Autowired
 	protected MutableClock clock;
@@ -38,6 +39,9 @@ public abstract class ApiTestSupport {
 
 	@Autowired
 	IdempotencyStore idempotencyStore;
+
+	@Autowired
+	ProcessedEvents processedEvents;
 
 	private static boolean allureFilterAdded;
 
@@ -53,6 +57,7 @@ public abstract class ApiTestSupport {
 		clock.reset(TestClockConfig.START);
 		bookings.deleteAll();
 		idempotencyStore.clear();
+		processedEvents.clear();
 	}
 
 	protected String createHeld() {

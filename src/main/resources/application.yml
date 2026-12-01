@@ -8,6 +8,8 @@ booking:
 gateway:
   # Fictional local default; real deployments override it.
   base-url: http://localhost:8089
+  # Fictional dev-only secret; real deployments override it.
+  webhook-secret: dev-only-fictional-webhook-secret
 spring:
   jackson:
     deserialization:

@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
  * decides what a request may do, and only the request that moved an entry to IN_PROGRESS changes it afterwards
  * ({@code replace(key, owned, next)}). There is no get-then-put.
  */
-// ponytail: keys never expire and the map grows without bound; add TTL cleanup when this is persisted.
+// Note: keys never expire and the map grows without bound; add TTL cleanup when this is persisted.
 @Component
 public class IdempotencyStore {
 
