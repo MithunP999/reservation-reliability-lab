@@ -96,3 +96,19 @@
 - The first gateway call in a fresh JVM took about 650ms, above the test's 300ms read timeout, so `GatewayRetryApiTest` warms up the client once (Awaitility) and then resets WireMock.
 - Out of scope: callbacks (slice 7b).
 - `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 121 tests, no `Thread.sleep(...)` calls in `src/` (the production `Sleeper` bean is `Thread::sleep`).
+
+## Slice 7b: callbacks (branch `slice-7b-callbacks`)
+
+- Branched from `main` (5e70e3d, slice 7a merged as PR #12).
+- Tests first: `GatewayCallbackApiTest` (fake gateway; tests 1-7 plus signed-but-invalid bodies -> 400 and unsigned malformed body -> 401), `GatewayCallbackEndToEndTest` (real `HttpPaymentGateway`; WireMock `/v1/charges` 201 with two webhook serve-event listeners that post the signed SUCCEEDED callback back to the app). Added the missing API test: cancel while PAYMENT_PENDING -> 409 ILLEGAL_TRANSITION (only a domain-level test existed, `BookingTest`).
+- `POST /webhooks/payment-gateway`: the body is read as raw bytes. Order: signature (`X-Gateway-Signature: sha256=<hex HMAC-SHA256>`, missing or wrong -> 401 INVALID_SIGNATURE), then parse and validate (-> 400 VALIDATION_FAILED), then booking lookup (unknown -> 404 BOOKING_NOT_FOUND), then the event claim. Response 200 `{"result": "APPLIED" | "DUPLICATE" | "IGNORED"}`.
+- `gateway.webhook-secret` in `GatewayProperties`; fictional dev value in `application.yml`.
+- `webhook/WebhookSignature`: `sign` (JDK `Mac` + `HexFormat`). `isValid` (Max's part): missing header -> false, otherwise `MessageDigest.isEqual` against `sign(...)` in constant time.
+- `webhook/ProcessedEvents`: one atomic `ConcurrentHashMap.newKeySet().add(eventId)` per delivery, so concurrent duplicates apply once. The claim is released if applying throws, so a redelivery can succeed.
+- `webhook/WebhookService`: CAS loop with `repository.replace`, like `BookingService`. SUCCEEDED: PAYMENT_PENDING -> CONFIRMED, even after `holdExpiresAt`. FAILED: PAYMENT_PENDING -> HELD; the next GET shows EXPIRED if the hold has passed. Any other status: 200 IGNORED and logged; never revives EXPIRED/CANCELLED or flips CONFIRMED. `Booking`, `BookingStatus`, `BookingService` and `PaymentService` were not modified.
+- WireMock webhooks: `org.wiremock.webhooks.Webhooks` ships in `wiremock-standalone` 3.13.2 (pulled in by 4.4.3) and is loaded by default; no registration, no new dependency. Two listeners on one stub both fire (WireMock log shows two deliveries).
+- "Applied once" end to end: `@MockitoSpyBean` on `ProcessedEvents` (two `claim` calls) and `InMemoryBookingRepository` (exactly one `replace` to CONFIRMED).
+- Comments: "ponytail:" replaced with "Note:" in `ProcessedEvents` and `IdempotencyStore`.
+- Known gap (not fixed): a client RESUME (slice 6, same key after a 503) after a callback already moved the booking charges again even though the booking is CONFIRMED or HELD.
+- Out of scope: no timestamp/replay window in the signature, no secret rotation; processed event ids never expire and are lost on restart.
+- `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 154 tests, no `Thread.sleep(...)` calls in `src/`. Nothing committed yet.
