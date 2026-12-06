@@ -112,3 +112,14 @@
 - Known gap (not fixed): a client RESUME (slice 6, same key after a 503) after a callback already moved the booking charges again even though the booking is CONFIRMED or HELD.
 - Out of scope: no timestamp/replay window in the signature, no secret rotation; processed event ids never expire and are lost on restart.
 - `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 154 tests, no `Thread.sleep(...)` calls in `src/`. Nothing committed yet.
+
+## Slice 7c: hardening (branch `slice-7c-hardening`, issue #15)
+
+- Branched from `main` (6830709, slice 7b merged as PR #14). Closes both 7b gaps.
+- RESUME re-reads the booking before charging (`PaymentService`): PAYMENT_PENDING -> charge as before; CONFIRMED -> 201 `Payment` with `gatewayRef` null; HELD -> the same 402 PAYMENT_DECLINED as a declined charge (new `declined()` helper); EXPIRED/CANCELLED -> 409 ILLEGAL_TRANSITION. The gateway is not called, and the result is stored so replays are identical. A callback racing the check is covered by the gateway seeing the same idempotency key (comment).
+- Replay window: new `X-Gateway-Timestamp` header (epoch seconds). The signature covers `timestamp + "." + rawBody` via `WebhookSignature.payload`; `sign` and `isValid` are unchanged. Order: missing/unparseable timestamp or bad signature -> 401 INVALID_SIGNATURE; signed but more than `gateway.webhook-tolerance` (300s) from the app `Clock`, either way -> 401 STALE_EVENT; then validation, 404, claim, apply as before.
+- `WebhookSignature.isFresh` (Max's part): inclusive window, compares against `now ± tolerance` without arithmetic on the untrusted timestamp, so `Long.MAX_VALUE`/`Long.MIN_VALUE` return false instead of a 500.
+- Tests: callback helpers moved to `ApiTestSupport` (timestamp from the test clock); `ResumeAfterCallbackApiTest` (SUCCEEDED/FAILED/FAILED+expiry, each with an identical replay and gateway count 1); replay-window tests in `GatewayCallbackApiTest` (fresh, ±301s, ±300s, edited, missing, unparseable); `WebhookSignatureTest` for `isFresh` boundaries; WireMock end-to-end test sends the timestamp header.
+- Known edge: a FAILED callback, then a different key pays successfully, then a RESUME on the original key returns the 201 shape although its own charge failed. Acceptable: the booking is paid.
+- Out of scope: secret rotation, nonce store (within the window the eventId claim blocks replays), persisted event ids/keys, storing gatewayRef on the booking.
+- `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 178 tests, no `Thread.sleep(...)` calls in `src/`.

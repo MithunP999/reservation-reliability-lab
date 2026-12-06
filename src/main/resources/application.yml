@@ -10,6 +10,8 @@ gateway:
   base-url: http://localhost:8089
   # Fictional dev-only secret; real deployments override it.
   webhook-secret: dev-only-fictional-webhook-secret
+  # Callbacks whose X-Gateway-Timestamp is further than this from now (either way) are rejected as stale.
+  webhook-tolerance: 300s
 spring:
   jackson:
     deserialization:

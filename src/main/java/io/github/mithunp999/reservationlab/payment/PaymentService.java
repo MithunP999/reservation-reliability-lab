@@ -69,7 +69,26 @@ public class PaymentService {
 				}
 			}
 			case RESUME -> {
-				// This key already holds the booking (PAYMENT_PENDING) from the failed attempt: no second claim.
+				// This key took the booking to PAYMENT_PENDING in the failed attempt, but a gateway callback may have
+				// settled it since. Re-read before charging again.
+				// Note: a callback that lands after this check is still safe: the gateway sees the same idempotency key
+				// and deduplicates the charge.
+				Booking current = bookings.get(bookingId); // lazy expiry: HELD past the hold reads EXPIRED
+				switch (current.status()) {
+					case PAYMENT_PENDING -> {
+					}
+					case CONFIRMED -> {
+						return complete(key, owned, HttpStatus.CREATED,
+								new Payment(owned.paymentId(), bookingId, null, ChargeResult.Status.PENDING));
+					}
+					case HELD -> {
+						return complete(key, owned, declined(bookingId));
+					}
+					default -> {
+						return complete(key, owned, problem(HttpStatus.CONFLICT, "ILLEGAL_TRANSITION",
+								new IllegalTransitionException(current.status(), BookingStatus.PAYMENT_PENDING), bookingId));
+					}
+				}
 			}
 		}
 		return charge(bookingId, key, request, owned);
@@ -102,9 +121,7 @@ public class PaymentService {
 			// Only this key's owner moves a PAYMENT_PENDING booking, so this cannot lose.
 			Booking pending = bookings.get(bookingId);
 			repository.replace(pending, pending.paymentFailed());
-			ProblemDetail declined = Problems.of(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_DECLINED",
-					"Payment declined for booking " + bookingId);
-			return complete(key, owned, withInstance(declined, bookingId));
+			return complete(key, owned, declined(bookingId));
 		}
 		return complete(key, owned, HttpStatus.CREATED,
 				new Payment(owned.paymentId(), bookingId, result.gatewayRef(), result.status()));
@@ -117,6 +134,11 @@ public class PaymentService {
 	private PaymentOutcome complete(String key, Entry owned, HttpStatus status, Object body) {
 		store.complete(key, owned, status, body);
 		return new PaymentOutcome(status, body, false);
+	}
+
+	private static ProblemDetail declined(UUID bookingId) {
+		return withInstance(Problems.of(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_DECLINED",
+				"Payment declined for booking " + bookingId), bookingId);
 	}
 
 	private static ProblemDetail problem(HttpStatus status, String code, RuntimeException e, UUID bookingId) {

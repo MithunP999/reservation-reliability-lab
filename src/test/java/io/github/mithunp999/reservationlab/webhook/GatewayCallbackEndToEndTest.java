@@ -11,7 +11,6 @@ import java.time.Duration;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.wiremock.spring.ConfigureWireMock;
 import org.wiremock.spring.EnableWireMock;
@@ -48,24 +47,23 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 	@MockitoSpyBean
 	InMemoryBookingRepository repository;
 
-	@Value("${gateway.webhook-secret}")
-	String secret;
-
 	@Test
 	@Story("End to end")
 	@DisplayName("Charge 201, the gateway delivers SUCCEEDED twice: CONFIRMED, applied once")
 	void callbackDeliveredTwiceConfirmsOnce() {
 		String id = createHeld();
-		String json = """
-				{"eventId": "evt-e2e", "reference": "%s", "gatewayRef": "gw-1", "status": "SUCCEEDED"}""".formatted(id);
-		String signature = WebhookSignature.sign(json.getBytes(StandardCharsets.UTF_8), secret);
+		byte[] body = event("evt-e2e", id, "SUCCEEDED");
+		// The test clock does not move, so this timestamp is still fresh when WireMock delivers.
+		String timestamp = now();
+		String signature = sign(timestamp, body);
 		String url = "http://localhost:" + port + "/webhooks/payment-gateway";
+		String json = new String(body, StandardCharsets.UTF_8);
 		wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v1/charges"))
 				.willReturn(WireMock.aResponse().withStatus(201).withHeader("Content-Type", "application/json")
 						.withBody("""
 								{"gatewayRef": "gw-1", "status": "PENDING"}"""))
-				.withServeEventListener("webhook", callback(url, signature, json))
-				.withServeEventListener("webhook", callback(url, signature, json)));
+				.withServeEventListener("webhook", webhook(url, timestamp, signature, json))
+				.withServeEventListener("webhook", webhook(url, timestamp, signature, json)));
 
 		pay(id, VALID, "key-1").then().statusCode(201);
 
@@ -76,9 +74,9 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 		verify(repository, times(1)).replace(any(), argThat(b -> b.status() == BookingStatus.CONFIRMED));
 	}
 
-	private static WebhookDefinition callback(String url, String signature, String json) {
+	private static WebhookDefinition webhook(String url, String timestamp, String signature, String json) {
 		return Webhooks.webhook().withMethod(RequestMethod.POST).withUrl(url)
-				.withHeader("Content-Type", "application/json").withHeader("X-Gateway-Signature", signature)
-				.withBody(json);
+				.withHeader("Content-Type", "application/json").withHeader("X-Gateway-Timestamp", timestamp)
+				.withHeader("X-Gateway-Signature", signature).withBody(json);
 	}
 }

@@ -20,14 +20,11 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.beans.factory.annotation.Value;
 
 import io.github.mithunp999.reservationlab.support.ApiTestBase;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Story;
-import io.restassured.http.ContentType;
 import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
 
 @Feature("Gateway callbacks")
 @DisplayName("Gateway callbacks")
@@ -38,9 +35,6 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	private static final Duration PAST_HOLD = Duration.ofMinutes(11);
 	private static final int THREADS = 10;
 
-	@Value("${gateway.webhook-secret}")
-	String secret;
-
 	@Test
 	@Story("Apply once")
 	@DisplayName("SUCCEEDED confirms the booking; the same event again is a 200 duplicate")
@@ -48,10 +42,10 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		String id = pending();
 		byte[] body = event("evt-1", id, "SUCCEEDED");
 
-		callback(body, sign(body)).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(body).then().statusCode(200).body("result", equalTo("APPLIED"));
 		assertStatus(id, "CONFIRMED");
 
-		callback(body, sign(body)).then().statusCode(200).body("result", equalTo("DUPLICATE"));
+		signedCallback(body).then().statusCode(200).body("result", equalTo("DUPLICATE"));
 		assertStatus(id, "CONFIRMED");
 	}
 
@@ -61,9 +55,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void succeededAfterHoldPassedConfirms() {
 		String id = pending();
 		clock.advance(PAST_HOLD);
-		byte[] body = event("evt-1", id, "SUCCEEDED");
 
-		callback(body, sign(body)).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, "SUCCEEDED")).then().statusCode(200).body("result", equalTo("APPLIED"));
 
 		assertStatus(id, "CONFIRMED");
 	}
@@ -74,9 +67,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void failedAfterHoldPassedExpires() {
 		String id = pending();
 		clock.advance(PAST_HOLD);
-		byte[] body = event("evt-1", id, "FAILED");
 
-		callback(body, sign(body)).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, "FAILED")).then().statusCode(200).body("result", equalTo("APPLIED"));
 
 		assertStatus(id, "EXPIRED");
 	}
@@ -88,10 +80,11 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		String id = pending();
 		byte[] succeeded = event("evt-1", id, "SUCCEEDED");
 		byte[] failed = event("evt-1", id, "FAILED");
+		String ts = now();
 
-		callback(succeeded, null).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
+		callback(succeeded, ts, null).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
 		// Signed for one body, sent with another: a tampered status.
-		callback(failed, sign(succeeded)).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
+		callback(failed, ts, sign(ts, succeeded)).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
 
 		assertStatus(id, "PAYMENT_PENDING");
 	}
@@ -102,7 +95,7 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void unsignedMalformedBodyReturns401() {
 		byte[] body = "not json".getBytes(StandardCharsets.UTF_8);
 
-		callback(body, null).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
+		callback(body, now(), null).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
 	}
 
 	@ParameterizedTest
@@ -115,7 +108,7 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		String id = pending();
 		byte[] body = template.formatted(id).getBytes(StandardCharsets.UTF_8);
 
-		callback(body, sign(body)).then().statusCode(400).body("code", equalTo("VALIDATION_FAILED"));
+		signedCallback(body).then().statusCode(400).body("code", equalTo("VALIDATION_FAILED"));
 
 		assertStatus(id, "PAYMENT_PENDING");
 	}
@@ -124,9 +117,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	@Story("Unknown booking")
 	@DisplayName("A signed event for an unknown booking returns 404")
 	void unknownReferenceReturns404() {
-		byte[] body = event("evt-1", UUID.randomUUID().toString(), "SUCCEEDED");
-
-		callback(body, sign(body)).then().statusCode(404).body("code", equalTo("BOOKING_NOT_FOUND"));
+		signedCallback(event("evt-1", UUID.randomUUID().toString(), "SUCCEEDED")).then().statusCode(404)
+				.body("code", equalTo("BOOKING_NOT_FOUND"));
 	}
 
 	@ParameterizedTest
@@ -142,11 +134,78 @@ class GatewayCallbackApiTest extends ApiTestBase {
 			clock.advance(PAST_HOLD);
 		}
 		assertStatus(id, status);
-		byte[] body = event("evt-1", id, "SUCCEEDED");
 
-		callback(body, sign(body)).then().statusCode(200).body("result", equalTo("IGNORED"));
+		signedCallback(event("evt-1", id, "SUCCEEDED")).then().statusCode(200).body("result", equalTo("IGNORED"));
 
 		assertStatus(id, status);
+	}
+
+	@Test
+	@Story("Replay window")
+	@DisplayName("A fresh timestamp is applied")
+	void freshTimestampIsApplied() {
+		String id = pending();
+
+		signedCallback(event("evt-1", id, "SUCCEEDED")).then().statusCode(200).body("result", equalTo("APPLIED"));
+
+		assertStatus(id, "CONFIRMED");
+	}
+
+	@ParameterizedTest
+	@ValueSource(longs = { -301, 301 })
+	@Story("Replay window")
+	@DisplayName("A correctly signed timestamp more than 300s from now, past or future, returns 401 STALE_EVENT")
+	void staleTimestampReturns401(long offsetSeconds) {
+		String id = pending();
+		byte[] body = event("evt-1", id, "SUCCEEDED");
+		String ts = offset(offsetSeconds);
+
+		callback(body, ts, sign(ts, body)).then().statusCode(401).body("code", equalTo("STALE_EVENT"));
+
+		assertStatus(id, "PAYMENT_PENDING");
+	}
+
+	@ParameterizedTest
+	@ValueSource(longs = { -300, 300 })
+	@Story("Replay window")
+	@DisplayName("A timestamp exactly 300s from now is accepted")
+	void timestampAtToleranceIsAccepted(long offsetSeconds) {
+		String id = pending();
+		byte[] body = event("evt-1", id, "SUCCEEDED");
+		String ts = offset(offsetSeconds);
+
+		callback(body, ts, sign(ts, body)).then().statusCode(200).body("result", equalTo("APPLIED"));
+
+		assertStatus(id, "CONFIRMED");
+	}
+
+	@Test
+	@Story("Replay window")
+	@DisplayName("A timestamp edited without re-signing returns 401 INVALID_SIGNATURE")
+	void editedTimestampReturns401() {
+		String id = pending();
+		byte[] body = event("evt-1", id, "SUCCEEDED");
+		String signature = sign(now(), body);
+
+		callback(body, offset(-1), signature).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
+
+		assertStatus(id, "PAYMENT_PENDING");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "", "abc", "12.5" })
+	@Story("Replay window")
+	@DisplayName("A missing or unparseable timestamp returns 401 INVALID_SIGNATURE")
+	void missingOrBadTimestampReturns401(String timestamp) {
+		String id = pending();
+		byte[] body = event("evt-1", id, "SUCCEEDED");
+		// Signed over whatever was sent, so only the timestamp check can reject it.
+		String sent = timestamp.isEmpty() ? null : timestamp;
+		String signature = sign(sent == null ? now() : sent, body);
+
+		callback(body, sent, signature).then().statusCode(401).body("code", equalTo("INVALID_SIGNATURE"));
+
+		assertStatus(id, "PAYMENT_PENDING");
 	}
 
 	@RepeatedTest(20)
@@ -155,7 +214,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void concurrentDuplicatesApplyOnce() throws Exception {
 		String id = pending();
 		byte[] body = event("evt-1", id, "SUCCEEDED");
-		String signature = sign(body);
+		String ts = now();
+		String signature = sign(ts, body);
 		ExecutorService pool = Executors.newFixedThreadPool(THREADS);
 		CountDownLatch ready = new CountDownLatch(THREADS);
 		CountDownLatch start = new CountDownLatch(1);
@@ -165,7 +225,7 @@ class GatewayCallbackApiTest extends ApiTestBase {
 				futures.add(pool.submit(() -> {
 					ready.countDown();
 					assertThat(start.await(10, SECONDS)).isTrue();
-					return callback(body, signature);
+					return callback(body, ts, signature);
 				}));
 			}
 			assertThat(ready.await(10, SECONDS)).isTrue();
@@ -194,21 +254,7 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		return id;
 	}
 
-	private static byte[] event(String eventId, String reference, String status) {
-		return """
-				{"eventId": "%s", "reference": "%s", "gatewayRef": "gw-1", "status": "%s"}"""
-				.formatted(eventId, reference, status).getBytes(StandardCharsets.UTF_8);
-	}
-
-	private String sign(byte[] body) {
-		return WebhookSignature.sign(body, secret);
-	}
-
-	private static Response callback(byte[] body, String signature) {
-		RequestSpecification request = given().contentType(ContentType.JSON).body(body);
-		if (signature != null) {
-			request.header("X-Gateway-Signature", signature);
-		}
-		return request.post("/webhooks/payment-gateway");
+	private String offset(long seconds) {
+		return String.valueOf(clock.instant().getEpochSecond() + seconds);
 	}
 }
