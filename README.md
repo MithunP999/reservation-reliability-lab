@@ -8,7 +8,7 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 ## What this proves
 
-This suite proves that a customer can never be charged twice for one booking: not by retrying with the same Idempotency-Key, not by multi-tab paying at same time with different keys, and not by the gateway sending the same callback twice. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway's callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, and all 178 tests run on every push, with results in the live report above.
+This suite proves that a customer can never be charged twice for one booking: not by retrying with the same Idempotency-Key, not by two tabs paying at the same time with different keys, and not by the gateway sending the same callback twice. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, and all 178 tests run on every push, with results in the live report above.
 
 ## Bugs these tests caught
 
