@@ -1,3 +1,137 @@
+# reservation-reliability-lab
+
 [![build](https://github.com/MithunP999/reservation-reliability-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/MithunP999/reservation-reliability-lab/actions/workflows/ci.yml)
 
-**Test report:** https://mithunp999.github.io/reservation-reliability-lab/# reservation-reliability-lab
+**Test report:** https://mithunp999.github.io/reservation-reliability-lab/
+
+A booking + payment API built to show how double charges, retries and duplicate callbacks are tested.
+
+## What this proves
+
+This suite proves that a customer can never be charged twice for one booking: not by retrying with the same Idempotency-Key, not by two tabs paying at the same time with different keys, and not by the gateway sending the same callback twice. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, and all 178 tests run on every push, with results in the live report above.
+
+## Bugs these tests caught
+
+**Two keys, two charges.** Two payment requests with different `Idempotency-Key`s are two "new" requests, so idempotency alone can't stop both from reaching the gateway. Only the request that atomically moves the booking from `HELD` to `PAYMENT_PENDING` (a compare-and-set) may charge. `ConcurrentDifferentKeyPaymentTest` sends 10 different keys at once, 20 times over, and expects one 201, nine 409s and one charge. With the claim replaced by a plain save, it failed 8 of 20 repetitions.
+
+**10.9 minor units became 10.** Money is `long` minor units, but by default Jackson accepted `"amountMinor": 10.9` and quietly cut it to 10, so the charge went through with 201. A row in `PaymentApiTest.invalidBodyReturns400` caught it. `spring.jackson.deserialization.accept-float-as-int: false` makes it a 400; remove that line and the row fails again (expected 400, got 201).
+
+**A retry after a callback charged again.** A payment that gets a 503 is retried by the client with the same key. If the gateway's callback had already settled the booking (CONFIRMED or back to HELD), that retry still called the gateway. Spotted while building slice 7b and logged as a known gap; fixed in slice 7c. `ResumeAfterCallbackApiTest` fails against the 7b `PaymentService` (all three retries charge again and return 201) and passes now.
+
+![Allure report: one payment test with its HTTP exchange](docs/allure-payment-test.png)
+
+## API at a glance
+
+Every error is an RFC 9457 `application/problem+json` body with a `code` field.
+
+| Endpoint | Success | Errors (`code`) |
+|---|---|---|
+| `POST /bookings` | 201 + `Location`, booking `HELD` | 400 `VALIDATION_FAILED` |
+| `GET /bookings/{id}` | 200 | 404 `BOOKING_NOT_FOUND` |
+| `POST /bookings/{id}/cancel` | 200, booking `CANCELLED` | 404 `BOOKING_NOT_FOUND`, 409 `ILLEGAL_TRANSITION` |
+| `POST /bookings/{id}/payments` | 201, payment `PENDING`, booking `PAYMENT_PENDING` | 400 `VALIDATION_FAILED`, 400 `IDEMPOTENCY_KEY_REQUIRED`, 402 `PAYMENT_DECLINED`, 404 `BOOKING_NOT_FOUND`, 409 `ILLEGAL_TRANSITION`, 409 `IDEMPOTENCY_IN_PROGRESS`, 422 `IDEMPOTENCY_KEY_REUSED`, 503 `GATEWAY_UNAVAILABLE` |
+| `POST /webhooks/payment-gateway` | 200 `{"result": "APPLIED" \| "DUPLICATE" \| "IGNORED"}` | 400 `VALIDATION_FAILED`, 401 `INVALID_SIGNATURE`, 401 `STALE_EVENT`, 404 `BOOKING_NOT_FOUND` |
+| `GET /actuator/health` | 200 `{"status": "UP"}` | |
+
+| Header | Direction | Meaning |
+|---|---|---|
+| `Idempotency-Key` | request, payments (required) | 1-64 characters from `A-Z a-z 0-9 _ -`. Sent on to the gateway, so its retries are deduplicated too. |
+| `Idempotent-Replayed` | response, payments | `true` when the response is the stored result of an earlier request with the same key (201, 402, 404, 409 `ILLEGAL_TRANSITION`). |
+| `X-Gateway-Signature` | request, webhook | `sha256=<hex>`: HMAC-SHA256 over `timestamp + "." + raw body`. |
+| `X-Gateway-Timestamp` | request, webhook | Unix epoch seconds. Must be within 300s of the server's clock (`gateway.webhook-tolerance`). |
+
+## Booking states
+
+A charge's 201 leaves the booking `PAYMENT_PENDING`; only the gateway's callback confirms it. `PAYMENT_PENDING` never expires or cancels, because the money may still arrive.
+
+```mermaid
+stateDiagram-v2
+    [*] --> HELD: POST /bookings
+    HELD --> PAYMENT_PENDING: payment claims the booking
+    HELD --> CANCELLED: cancel
+    HELD --> EXPIRED: hold time passed, applied on the next read
+    PAYMENT_PENDING --> CONFIRMED: SUCCEEDED callback
+    PAYMENT_PENDING --> HELD: 402 decline or FAILED callback
+    CONFIRMED --> [*]
+    CANCELLED --> [*]
+    EXPIRED --> [*]
+```
+
+## Payment flow
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant G as Gateway
+    C->>A: POST /bookings/{id}/payments, Idempotency-Key K
+    A->>A: claim key K, claim booking HELD to PAYMENT_PENDING
+    loop up to 3 attempts on 5xx or timeout
+        A->>G: POST /v1/charges, Idempotency-Key K
+    end
+    G-->>A: 201 PENDING
+    A-->>C: 201 Payment, stored under K
+    Note over G,A: later
+    G->>A: POST /webhooks/payment-gateway SUCCEEDED
+    A->>A: check signature and timestamp, claim eventId
+    A->>A: PAYMENT_PENDING to CONFIRMED
+    A-->>G: 200 APPLIED
+    C->>A: retry with the same key K
+    A-->>C: stored 201, Idempotent-Replayed true, no second charge
+```
+
+## Test strategy
+
+178 tests in the latest `clean verify` (each parameterised case and repetition counts once).
+
+- **Unit (state machine, fake clock):** `BookingStatus`, `Booking`, expiry, the idempotency store and webhook timestamp freshness. Where time matters, a `MutableClock` is moved forward instead of waiting. The rules are checked without HTTP.
+- **API (REST Assured over real HTTP):** every endpoint on a random port, with status codes, problem bodies and headers. These test what a client actually sees, including the JSON errors.
+- **Gateway (WireMock):** the real HTTP client against a stubbed gateway: 500 then 201, a response slower than the read timeout, 402, and retries exhausted to 503. Timeouts and retries only show up on a real socket.
+- **Callbacks:** HMAC signature, replay window (±300s, edited timestamp, missing timestamp), duplicate and 10 concurrent deliveries of one event, plus a WireMock end-to-end test where the stubbed gateway itself posts the webhook twice. A callback must apply exactly once, and only when it is genuine and fresh.
+- **Idempotency:** the same key in sequence and 10 at once, 10 different keys at once, and a retry after a callback already settled the booking. Each one checks that the gateway is called once.
+
+## Run it
+
+Prerequisite: JDK 21. Maven comes with the wrapper.
+
+Build and run all tests (Windows PowerShell, then macOS/Linux):
+
+```powershell
+.\mvnw.cmd -B clean verify
+```
+
+```bash
+./mvnw -B clean verify
+```
+
+Start the app on http://localhost:8080:
+
+```powershell
+.\mvnw.cmd spring-boot:run
+```
+
+Bookings work locally. Payments return 503 `GATEWAY_UNAVAILABLE`, because nothing is listening at the fictional gateway URL (`gateway.base-url`, `http://localhost:8089`). The tests use a fake gateway and WireMock instead.
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8080/bookings -ContentType 'application/json' -Body '{"eventId": "workshop-42", "seats": 2, "customerEmail": "ada@example.com"}'
+```
+
+Local Allure report:
+
+```powershell
+.\mvnw.cmd -B clean verify allure:report
+jwebserver -p 8090 -d "$PWD\target\site\allure-maven-plugin"
+```
+
+Then open http://localhost:8090. The report is in `target\site\allure-maven-plugin\index.html`, but it loads its data over HTTP, so it needs a server (`jwebserver` ships with the JDK); stop it with Ctrl+C. Keep `clean`: an old report folder can make the next `allure:report` fail on Windows.
+
+## Not yet
+
+- Postgres + Testcontainers: persist bookings, idempotency keys, processed event ids and the gatewayRef (all in memory today).
+- Contract tests (Pact) for the gateway.
+- A flaky-test lab.
+- UI tests (Playwright).
+- Webhook secret rotation.
+- Mutation testing (PIT).
+
+Personal project. Fictional domain; no client code, data or names.
