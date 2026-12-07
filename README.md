@@ -134,4 +134,4 @@ Then open http://localhost:8090. The report is in `target\site\allure-maven-plug
 - Webhook secret rotation.
 - Mutation testing (PIT).
 
-Personal project. Fictional domain; no client code, data or names.
+Personal project. Fictional domain; fictional code, data or names.
