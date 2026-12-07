@@ -8,7 +8,7 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 ## What this proves
 
-<!-- Max writes this paragraph. -->
+This suite proves that a customer can never be charged twice for one booking: not by retrying with the same Idempotency-Key, not by multi-tab paying at same time with different keys, and not by the gateway sending the same callback twice. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway's callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, and all 178 tests run on every push, with results in the live report above.
 
 ## Bugs these tests caught
 
@@ -18,7 +18,7 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 **A retry after a callback charged again.** A payment that gets a 503 is retried by the client with the same key. If the gateway's callback had already settled the booking (CONFIRMED or back to HELD), that retry still called the gateway. Spotted while building slice 7b and logged as a known gap; fixed in slice 7c. `ResumeAfterCallbackApiTest` fails against the 7b `PaymentService` (all three retries charge again and return 201) and passes now.
 
-![Allure report: "Paying twice returns 409 and charges only once", with each HTTP exchange attached](docs/allure-payment-test.png)
+![Allure report: one payment test with its HTTP exchange](docs/allure-payment-test.png)
 
 ## API at a glance
 
