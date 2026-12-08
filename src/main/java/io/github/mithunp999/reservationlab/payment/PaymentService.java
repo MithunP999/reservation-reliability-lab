@@ -83,7 +83,8 @@ public class PaymentService {
 					}
 					case CONFIRMED -> {
 						return complete(key, owned, HttpStatus.CREATED,
-								new Payment(owned.paymentId(), bookingId, null, ChargeResult.Status.PENDING));
+								new Payment(owned.paymentId(), bookingId, current.gatewayRef(),
+									ChargeResult.Status.PENDING));
 					}
 					case HELD -> {
 						return complete(key, owned, declined(bookingId));

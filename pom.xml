@@ -28,6 +28,8 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<!-- Seconds. The plugin's default of 60 can be too short on a slow machine. -->
+		<allure.report.timeout>300</allure.report.timeout>
 	</properties>
 	<dependencyManagement>
 		<dependencies>

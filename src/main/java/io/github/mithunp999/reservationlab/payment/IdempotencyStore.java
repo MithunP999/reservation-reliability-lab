@@ -13,8 +13,9 @@ import org.springframework.stereotype.Component;
  * Idempotency-Key results in Postgres. Every state change is one atomic statement whose row count decides who won: the
  * primary key lets one request insert a key, and {@code WHERE state = ...} lets one request move it on. Only the
  * request that moved a key to IN_PROGRESS changes it afterwards.
+ * <p>
+ * Note: keys are never cleaned up, and a crash during a charge leaves its key IN_PROGRESS.
  */
-// Note: keys are never cleaned up, and a crash during a charge leaves its key IN_PROGRESS.
 @Component
 public class IdempotencyStore {
 

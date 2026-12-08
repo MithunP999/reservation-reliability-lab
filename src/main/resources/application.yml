@@ -14,10 +14,10 @@ gateway:
   webhook-tolerance: 300s
 spring:
   datasource:
-    # Local docker-compose.yml database; real deployments override it.
-    url: jdbc:postgresql://localhost:5432/reservationlab
-    username: reservationlab
-    password: reservationlab
+    # Defaults match docker-compose.yml (local only); real deployments set DB_URL, DB_USER and DB_PASSWORD.
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/reservationlab}
+    username: ${DB_USER:reservationlab}
+    password: ${DB_PASSWORD:reservationlab}
   jackson:
     deserialization:
       # Money is whole minor units: reject 10.9 instead of silently cutting it to 10.
