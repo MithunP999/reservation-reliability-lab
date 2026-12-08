@@ -5,15 +5,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
 
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Claim;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Decision;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Fingerprint;
+import io.github.mithunp999.reservationlab.support.PostgresTestSupport;
 
-class IdempotencyStoreTest {
+@SpringBootTest
+class IdempotencyStoreTest extends PostgresTestSupport {
 
-	private final IdempotencyStore store = new IdempotencyStore();
+	@Autowired
+	IdempotencyStore store;
+
 	private final Fingerprint fp = new Fingerprint(UUID.randomUUID(), 100, "INR");
 	private final UUID paymentId = UUID.randomUUID();
 

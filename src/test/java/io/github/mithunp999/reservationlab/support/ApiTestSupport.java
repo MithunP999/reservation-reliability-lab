@@ -14,9 +14,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
-import io.github.mithunp999.reservationlab.booking.InMemoryBookingRepository;
-import io.github.mithunp999.reservationlab.payment.IdempotencyStore;
-import io.github.mithunp999.reservationlab.webhook.ProcessedEvents;
 import io.github.mithunp999.reservationlab.webhook.WebhookSignature;
 import io.qameta.allure.restassured.AllureRestAssured;
 import io.restassured.RestAssured;
@@ -30,22 +27,13 @@ import io.restassured.specification.RequestSpecification;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestClockConfig.class)
-public abstract class ApiTestSupport {
+public abstract class ApiTestSupport extends PostgresTestSupport {
 
 	@LocalServerPort
 	protected int port;
 
 	@Autowired
 	protected MutableClock clock;
-
-	@Autowired
-	InMemoryBookingRepository bookings;
-
-	@Autowired
-	IdempotencyStore idempotencyStore;
-
-	@Autowired
-	ProcessedEvents processedEvents;
 
 	@Value("${gateway.webhook-secret}")
 	protected String webhookSecret;
@@ -62,9 +50,6 @@ public abstract class ApiTestSupport {
 			allureFilterAdded = true;
 		}
 		clock.reset(TestClockConfig.START);
-		bookings.deleteAll();
-		idempotencyStore.clear();
-		processedEvents.clear();
 	}
 
 	protected String createHeld() {

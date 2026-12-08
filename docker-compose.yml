@@ -1,0 +1,10 @@
+# Local development only: fixed, fictional credentials. Tests start their own Postgres with Testcontainers.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: reservationlab
+      POSTGRES_USER: reservationlab
+      POSTGRES_PASSWORD: reservationlab
+    ports:
+      - "127.0.0.1:5432:5432"

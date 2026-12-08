@@ -8,11 +8,11 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 ## What this proves
 
-This suite proves that a customer can never be charged twice for one booking: not by retrying with the same Idempotency-Key, not by two tabs paying at the same time with different keys, and not by the gateway sending the same callback twice. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, and all 178 tests run on every push, with results in the live report above.
+This suite proves that a customer can't be charged twice for one booking by retrying with the same Idempotency-Key, by paying from two tabs at once with different keys, or by the gateway sending the same callback twice. One rarer path is listed under Known issue and is fixed next. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, bookings, keys and processed events are stored in Postgres and survive a restart, and all 187 tests run on every push against a real Postgres, with results in the live report above.
 
 ## Bugs these tests caught
 
-**Two keys, two charges.** Two payment requests with different `Idempotency-Key`s are two "new" requests, so idempotency alone can't stop both from reaching the gateway. Only the request that atomically moves the booking from `HELD` to `PAYMENT_PENDING` (a compare-and-set) may charge. `ConcurrentDifferentKeyPaymentTest` sends 10 different keys at once, 20 times over, and expects one 201, nine 409s and one charge. With the claim replaced by a plain save, it failed 8 of 20 repetitions.
+**Two keys, two charges.** Two payment requests with different `Idempotency-Key`s are two "new" requests, so idempotency alone can't stop both from reaching the gateway. Only the request that atomically moves the booking from `HELD` to `PAYMENT_PENDING` (a compare-and-set, now `UPDATE ... WHERE id = ? AND status = ?`) may charge. `ConcurrentDifferentKeyPaymentTest` sends 10 different keys at once, 20 times over, and expects one 201, nine 409s and one charge. With the claim replaced by a plain save, it failed 8 of 20 repetitions (measured on the earlier in-memory version).
 
 **10.9 minor units became 10.** Money is `long` minor units, but by default Jackson accepted `"amountMinor": 10.9` and quietly cut it to 10, so the charge went through with 201. A row in `PaymentApiTest.invalidBodyReturns400` caught it. `spring.jackson.deserialization.accept-float-as-int: false` makes it a 400; remove that line and the row fails again (expected 400, got 201).
 
@@ -82,9 +82,10 @@ sequenceDiagram
 
 ## Test strategy
 
-178 tests in the latest `clean verify` (each parameterised case and repetition counts once).
+187 tests in the latest `clean verify` (each parameterised case and repetition counts once).
 
-- **Unit (state machine, fake clock):** `BookingStatus`, `Booking`, expiry, the idempotency store and webhook timestamp freshness. Where time matters, a `MutableClock` is moved forward instead of waiting. The rules are checked without HTTP.
+- **Unit (state machine, fake clock):** `BookingStatus`, `Booking`, expiry and webhook timestamp freshness. Where time matters, a `MutableClock` is moved forward instead of waiting. The rules are checked without HTTP.
+- **Persistence (Testcontainers):** one real Postgres 17 for the whole run, with empty tables before each test. The Flyway migration runs on an empty database, two racing inserts of one event id are decided by the primary key, and after an app restart a paid booking is still `CONFIRMED`, its key replays and its callback is a duplicate.
 - **API (REST Assured over real HTTP):** every endpoint on a random port, with status codes, problem bodies and headers. These test what a client actually sees, including the JSON errors.
 - **Gateway (WireMock):** the real HTTP client against a stubbed gateway: 500 then 201, a response slower than the read timeout, 402, and retries exhausted to 503. Timeouts and retries only show up on a real socket.
 - **Callbacks:** HMAC signature, replay window (±300s, edited timestamp, missing timestamp), duplicate and 10 concurrent deliveries of one event, plus a WireMock end-to-end test where the stubbed gateway itself posts the webhook twice. A callback must apply exactly once, and only when it is genuine and fresh.
@@ -92,9 +93,9 @@ sequenceDiagram
 
 ## Run it
 
-Prerequisite: JDK 21. Maven comes with the wrapper.
+Prerequisites: JDK 21 and a running Docker. Maven comes with the wrapper.
 
-Build and run all tests (Windows PowerShell, then macOS/Linux):
+Build and run all tests; they start their own Postgres (Windows PowerShell, then macOS/Linux):
 
 ```powershell
 .\mvnw.cmd -B clean verify
@@ -104,11 +105,14 @@ Build and run all tests (Windows PowerShell, then macOS/Linux):
 ./mvnw -B clean verify
 ```
 
-Start the app on http://localhost:8080:
+Start Postgres and the app on http://localhost:8080:
 
 ```powershell
+docker compose up -d
 .\mvnw.cmd spring-boot:run
 ```
+
+Or run `.\mvnw.cmd spring-boot:test-run`, which starts the app with a throwaway Postgres and needs no compose.
 
 Bookings work locally. Payments return 503 `GATEWAY_UNAVAILABLE`, because nothing is listening at the fictional gateway URL (`gateway.base-url`, `http://localhost:8089`). The tests use a fake gateway and WireMock instead.
 
@@ -125,9 +129,14 @@ jwebserver -p 8090 -d "$PWD\target\site\allure-maven-plugin"
 
 Then open http://localhost:8090. The report is in `target\site\allure-maven-plugin\index.html`, but it loads its data over HTTP, so it needs a server (`jwebserver` ships with the JDK); stop it with Ctrl+C. Keep `clean`: an old report folder can make the next `allure:report` fail on Windows.
 
+## Known issue (fix next)
+
+**A late failure can release another charge's claim.** Key A's charge fails and its FAILED callback frees the booking. Key B claims it and charges. If A's slow 402 is handled only now, or a second FAILED event arrives for A, it frees B's claim, and a third key can charge again. Releasing a booking checks its status, not which charge owns it.
+
 ## Not yet
 
-- Postgres + Testcontainers: persist bookings, idempotency keys, processed event ids and the gatewayRef (all in memory today).
+- Recovery after a crash during a charge: the key stays `IN_PROGRESS`, so retries with it get 409.
+- Cleanup of old idempotency keys and event ids.
 - Contract tests (Pact) for the gateway.
 - A flaky-test lab.
 - UI tests (Playwright).

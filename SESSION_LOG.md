@@ -123,3 +123,16 @@
 - Known edge: a FAILED callback, then a different key pays successfully, then a RESUME on the original key returns the 201 shape although its own charge failed. Acceptable: the booking is paid.
 - Out of scope: secret rotation, nonce store (within the window the eventId claim blocks replays), persisted event ids/keys, storing gatewayRef on the booking.
 - `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 178 tests, no `Thread.sleep(...)` calls in `src/`.
+
+## Slice 9: postgres (branch `slice-9-postgres`, issue #20)
+
+- Branched from `origin/main` (e5b5606, slice 8 merged as PR #18).
+- `V1__init.sql` (Max's part): `bookings`, `idempotency_keys`, `processed_events`. Flyway + `JdbcClient`, no JPA. In-memory implementations deleted.
+- Guards are SQL: `ON CONFLICT DO NOTHING` for key and event claims, `UPDATE ... WHERE id AND status` for booking moves, each checked by row count. The key claim loop stops after 5 attempts.
+- The idempotency key alone is the primary key (the gateway gets the same key). No foreign key to bookings: 404 results are stored too. The response is stored as `text` and sent as that exact string, so replays are byte-identical.
+- `WebhookService.handle` is one transaction: event claim and booking change commit or roll back together. `ProcessedEvents.release` removed.
+- Fixed: a FAILED callback that beat the 402 of the same charge left the key IN_PROGRESS.
+- `Booking.hold` cuts times to microseconds; NUL in a booking `eventId` is 400.
+- Tests: one static Postgres container (`PostgresTestSupport`), pool size 5 per context, TRUNCATE before each test.
+- Known issue, slice 10: a late failure can release another charge's claim. Also open: a crash during a charge leaves its key IN_PROGRESS; no cleanup of old rows.
+- `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 187 tests.

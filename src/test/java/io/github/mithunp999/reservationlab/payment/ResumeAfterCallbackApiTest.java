@@ -42,7 +42,7 @@ class ResumeAfterCallbackApiTest extends ApiTestBase {
 
 		Response retry = pay(id, VALID, KEY);
 
-		retry.then().statusCode(201).header("Idempotent-Replayed", nullValue()).body("gatewayRef", nullValue())
+		retry.then().statusCode(201).header("Idempotent-Replayed", nullValue()).body("gatewayRef", equalTo("gw-1"))
 				.body("bookingId", equalTo(id));
 		assertStatus(id, "CONFIRMED");
 		assertThat(gateway.calls()).hasSize(1);
