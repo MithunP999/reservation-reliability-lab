@@ -1,26 +1,25 @@
 package io.github.mithunp999.reservationlab.webhook;
 
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
-/** Note: in memory, unbounded and lost on restart, the same ceiling as IdempotencyStore. */
+/** Note: event ids are never cleaned up, the same ceiling as IdempotencyStore. */
 @Component
 public class ProcessedEvents {
 
-	private final Set<String> ids = ConcurrentHashMap.newKeySet();
+	private final JdbcClient jdbc;
 
-	/** One atomic call: of any number of concurrent deliveries of an event, exactly one gets {@code true}. */
+	public ProcessedEvents(JdbcClient jdbc) {
+		this.jdbc = jdbc;
+	}
+
+	/**
+	 * Of any number of concurrent deliveries of an event, exactly one gets {@code true}. Inside a transaction, a
+	 * racing claim waits for it to end: it loses after a commit and takes the event after a rollback.
+	 */
 	public boolean claim(String eventId) {
-		return ids.add(eventId);
-	}
-
-	public void release(String eventId) {
-		ids.remove(eventId);
-	}
-
-	public void clear() {
-		ids.clear();
+		return jdbc.sql("INSERT INTO processed_events (event_id) VALUES (:eventId) ON CONFLICT (event_id) DO NOTHING")
+				.param("eventId", eventId)
+				.update() == 1;
 	}
 }

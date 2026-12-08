@@ -3,11 +3,16 @@ package io.github.mithunp999.reservationlab.booking;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.UUID;
 
+/**
+ * {@code amountMinor}, {@code currency} and {@code gatewayRef} describe the charge that is pending or confirmed. They
+ * are null until a payment claims the booking, and again once it goes back to HELD.
+ */
 public record Booking(UUID id, String eventId, int seats, String customerEmail, BookingStatus status,
-		Instant createdAt, Instant holdExpiresAt) {
+		Instant createdAt, Instant holdExpiresAt, Long amountMinor, String currency, String gatewayRef) {
 
 	public Booking {
 		Objects.requireNonNull(id);
@@ -22,9 +27,10 @@ public record Booking(UUID id, String eventId, int seats, String customerEmail, 
 	}
 
 	public static Booking hold(String eventId, int seats, String customerEmail, Clock clock, Duration holdDuration) {
-		Instant now = clock.instant();
+		// Postgres keeps microseconds: cut here, so a created booking equals the one read back.
+		Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
 		return new Booking(UUID.randomUUID(), eventId, seats, customerEmail, BookingStatus.HELD, now,
-				now.plus(holdDuration));
+				now.plus(holdDuration), null, null, null);
 	}
 
 	/** Lazy expiry: only HELD expires. PAYMENT_PENDING is left alone because the money may still arrive. */
@@ -51,10 +57,22 @@ public record Booking(UUID id, String eventId, int seats, String customerEmail, 
 		return moveTo(BookingStatus.HELD);
 	}
 
+	public Booking withCharge(long amountMinor, String currency) {
+		return new Booking(id, eventId, seats, customerEmail, status, createdAt, holdExpiresAt, amountMinor, currency,
+				gatewayRef);
+	}
+
+	public Booking withGatewayRef(String gatewayRef) {
+		return new Booking(id, eventId, seats, customerEmail, status, createdAt, holdExpiresAt, amountMinor, currency,
+				gatewayRef);
+	}
+
 	private Booking moveTo(BookingStatus next) {
 		if (!status.canMoveTo(next)) {
 			throw new IllegalTransitionException(status, next);
 		}
-		return new Booking(id, eventId, seats, customerEmail, next, createdAt, holdExpiresAt);
+		boolean released = next == BookingStatus.HELD;
+		return new Booking(id, eventId, seats, customerEmail, next, createdAt, holdExpiresAt,
+				released ? null : amountMinor, released ? null : currency, released ? null : gatewayRef);
 	}
 }

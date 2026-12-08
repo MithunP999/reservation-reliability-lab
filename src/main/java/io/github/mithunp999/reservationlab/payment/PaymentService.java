@@ -3,6 +3,7 @@ package io.github.mithunp999.reservationlab.payment;
 import java.net.URI;
 import java.time.Clock;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -22,6 +23,7 @@ import io.github.mithunp999.reservationlab.gateway.PaymentGateway;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Claim;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Entry;
 import io.github.mithunp999.reservationlab.payment.IdempotencyStore.Fingerprint;
+import tools.jackson.databind.json.JsonMapper;
 
 @Service
 public class PaymentService {
@@ -31,14 +33,16 @@ public class PaymentService {
 	private final PaymentGateway gateway;
 	private final IdempotencyStore store;
 	private final Clock clock;
+	private final JsonMapper mapper;
 
 	public PaymentService(BookingService bookings, BookingRepository repository, PaymentGateway gateway,
-			IdempotencyStore store, Clock clock) {
+			IdempotencyStore store, Clock clock, JsonMapper mapper) {
 		this.bookings = bookings;
 		this.repository = repository;
 		this.gateway = gateway;
 		this.store = store;
 		this.clock = clock;
+		this.mapper = mapper;
 	}
 
 	public PaymentOutcome pay(UUID bookingId, String key, PaymentRequest request) {
@@ -55,7 +59,7 @@ public class PaymentService {
 					"This Idempotency-Key was already used for a different request");
 			case NEW -> {
 				try {
-					claimBooking(bookingId);
+					claimBooking(bookingId, request);
 				}
 				catch (BookingNotFoundException e) {
 					return complete(key, owned, problem(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND", e, bookingId));
@@ -95,9 +99,9 @@ public class PaymentService {
 	}
 
 	/** Claim before charging: only the caller that wins HELD -> PAYMENT_PENDING may call the gateway. */
-	private void claimBooking(UUID bookingId) {
+	private void claimBooking(UUID bookingId, PaymentRequest request) {
 		Booking current = bookings.get(bookingId);
-		Booking pending = current.startPayment(clock);
+		Booking pending = current.startPayment(clock).withCharge(request.amountMinor(), request.currency());
 		if (!repository.replace(current, pending)) {
 			throw new IllegalTransitionException(bookings.get(bookingId).status(), BookingStatus.PAYMENT_PENDING);
 		}
@@ -118,13 +122,25 @@ public class PaymentService {
 
 		if (result.status() == ChargeResult.Status.DECLINED) {
 			// Release the booking before storing the 402, so a client that has seen 402 can pay again with a new key.
-			// Only this key's owner moves a PAYMENT_PENDING booking, so this cannot lose.
-			Booking pending = bookings.get(bookingId);
-			repository.replace(pending, pending.paymentFailed());
+			updateIfPending(bookingId, Booking::paymentFailed);
 			return complete(key, owned, declined(bookingId));
 		}
+		updateIfPending(bookingId, pending -> pending.withGatewayRef(result.gatewayRef()));
 		return complete(key, owned, HttpStatus.CREATED,
 				new Payment(owned.paymentId(), bookingId, result.gatewayRef(), result.status()));
+	}
+
+	/**
+	 * A gateway callback can settle the booking before the charge response is handled. Then its result stands and there
+	 * is nothing to do here.
+	 */
+	// Note: this checks the status, not which charge owns the booking. If a callback released this charge and another
+	// key has claimed the booking since, this changes that key's claim.
+	private void updateIfPending(UUID bookingId, UnaryOperator<Booking> change) {
+		Booking current = bookings.get(bookingId);
+		if (current.status() == BookingStatus.PAYMENT_PENDING) {
+			repository.replace(current, change.apply(current));
+		}
 	}
 
 	private PaymentOutcome complete(String key, Entry owned, ProblemDetail problem) {
@@ -132,8 +148,10 @@ public class PaymentService {
 	}
 
 	private PaymentOutcome complete(String key, Entry owned, HttpStatus status, Object body) {
-		store.complete(key, owned, status, body);
-		return new PaymentOutcome(status, body, false);
+		// Serialized once: the first response and every replay send this exact string.
+		String json = mapper.writeValueAsString(body);
+		store.complete(key, owned, status, json);
+		return new PaymentOutcome(status, json, false);
 	}
 
 	private static ProblemDetail declined(UUID bookingId) {
@@ -145,7 +163,7 @@ public class PaymentService {
 		return withInstance(Problems.of(status, code, e.getMessage()), bookingId);
 	}
 
-	/** Set up front so Spring never writes to a stored ProblemDetail that concurrent replays share. */
+	/** Spring fills in {@code instance} only for a ProblemDetail it serializes itself; this one is stored as JSON. */
 	private static ProblemDetail withInstance(ProblemDetail problem, UUID bookingId) {
 		problem.setInstance(URI.create("/bookings/" + bookingId + "/payments"));
 		return problem;

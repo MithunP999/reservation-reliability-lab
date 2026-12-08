@@ -2,7 +2,9 @@ package io.github.mithunp999.reservationlab.webhook;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -20,8 +22,8 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.github.tomakehurst.wiremock.http.RequestMethod;
 
+import io.github.mithunp999.reservationlab.booking.BookingRepository;
 import io.github.mithunp999.reservationlab.booking.BookingStatus;
-import io.github.mithunp999.reservationlab.booking.InMemoryBookingRepository;
 import io.github.mithunp999.reservationlab.support.ApiTestSupport;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Story;
@@ -45,7 +47,7 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 	ProcessedEvents processedEvents;
 
 	@MockitoSpyBean
-	InMemoryBookingRepository repository;
+	BookingRepository repository;
 
 	@Test
 	@Story("End to end")
@@ -72,6 +74,27 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 			assertStatus(id, "CONFIRMED");
 		});
 		verify(repository, times(1)).replace(any(), argThat(b -> b.status() == BookingStatus.CONFIRMED));
+	}
+
+	@Test
+	@Story("Apply once")
+	@DisplayName("Applying fails after the event is claimed: 500, and the redelivery is applied")
+	void failedApplyRollsBackTheEventClaim() {
+		String id = createHeld();
+		wireMock.stubFor(WireMock.post(WireMock.urlEqualTo("/v1/charges"))
+				.willReturn(WireMock.aResponse().withStatus(201).withHeader("Content-Type", "application/json")
+						.withBody("""
+								{"gatewayRef": "gw-1", "status": "PENDING"}""")));
+		pay(id, VALID, "key-1").then().statusCode(201);
+		byte[] body = event("evt-1", id, "SUCCEEDED");
+		doThrow(new IllegalStateException("simulated failure")).doCallRealMethod().when(repository).replace(any(),
+				argThat(b -> b != null && b.status() == BookingStatus.CONFIRMED));
+
+		signedCallback(body).then().statusCode(500);
+		assertStatus(id, "PAYMENT_PENDING");
+
+		signedCallback(body).then().statusCode(200).body("result", equalTo("APPLIED"));
+		assertStatus(id, "CONFIRMED");
 	}
 
 	private static WebhookDefinition webhook(String url, String timestamp, String signature, String json) {

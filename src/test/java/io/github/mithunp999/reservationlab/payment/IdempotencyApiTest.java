@@ -98,6 +98,19 @@ class IdempotencyApiTest extends ApiTestBase {
 	}
 
 	@Test
+	@Story("Key reuse")
+	@DisplayName("The same key on a different booking returns 422 IDEMPOTENCY_KEY_REUSED")
+	void sameKeyDifferentBookingReturns422() {
+		pay(createHeld(), VALID, "key-1").then().statusCode(201);
+		String other = createHeld();
+
+		pay(other, VALID, "key-1").then().statusCode(422).body("code", equalTo("IDEMPOTENCY_KEY_REUSED"));
+
+		assertStatus(other, "HELD");
+		assertThat(gateway.calls()).hasSize(1);
+	}
+
+	@Test
 	@Story("Gateway failure")
 	@DisplayName("Gateway throws: 503, then a retry with the same key charges again with that key and succeeds")
 	void gatewayFailureThenRetrySameKeySucceeds() {

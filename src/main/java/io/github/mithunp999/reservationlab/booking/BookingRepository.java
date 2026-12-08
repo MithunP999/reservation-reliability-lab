@@ -9,6 +9,9 @@ public interface BookingRepository {
 
 	Optional<Booking> findById(UUID id);
 
-	/** Atomic compare-and-set: stores {@code updated} only if {@code expected} is still the stored value. */
+	/**
+	 * Atomic compare-and-set on the status: stores {@code updated} only if the stored status is still
+	 * {@code expected.status()}.
+	 */
 	boolean replace(Booking expected, Booking updated);
 }

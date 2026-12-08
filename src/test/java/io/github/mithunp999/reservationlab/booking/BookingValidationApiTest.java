@@ -26,6 +26,7 @@ class BookingValidationApiTest extends ApiTestBase {
         return Stream.of(
                 Arguments.of("missing eventId", Map.of("seats", 2, "customerEmail", "a@example.com"), "eventId"),
                 Arguments.of("blank eventId", Map.of("eventId", " ", "seats", 2, "customerEmail", "a@example.com"), "eventId"),
+                Arguments.of("NUL in eventId", Map.of("eventId", "ev\0-1", "seats", 2, "customerEmail", "a@example.com"), "eventId"),
                 Arguments.of("missing seats", Map.of("eventId", "ev-1", "customerEmail", "a@example.com"), "seats"),
                 Arguments.of("seats zero", Map.of("eventId", "ev-1", "seats", 0, "customerEmail", "a@example.com"), "seats"),
                 Arguments.of("seats seven", Map.of("eventId", "ev-1", "seats", 7, "customerEmail", "a@example.com"), "seats"),

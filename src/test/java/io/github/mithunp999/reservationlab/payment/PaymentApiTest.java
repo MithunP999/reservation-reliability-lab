@@ -57,6 +57,24 @@ class PaymentApiTest extends ApiTestBase {
 	}
 
 	@Test
+	@Story("Charge declined")
+	@DisplayName("A FAILED callback that beats the 402: still 402, booking HELD, and the key replays")
+	void failedCallbackDuringDeclinedChargeStillReturns402() {
+		String id = createHeld();
+		gateway.declineCharges();
+		gateway.duringCharge(() -> signedCallback(event("evt-1", id, "FAILED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED")));
+
+		pay(id, VALID, "key-1").then().statusCode(402).contentType("application/problem+json")
+				.body("code", equalTo("PAYMENT_DECLINED"));
+
+		assertStatus(id, "HELD");
+		pay(id, VALID, "key-1").then().statusCode(402).contentType("application/problem+json")
+				.header("Idempotent-Replayed", equalTo("true"));
+		assertThat(gateway.calls()).hasSize(1);
+	}
+
+	@Test
 	@Story("Illegal state")
 	@DisplayName("Paying a cancelled booking returns 409 and never calls the gateway")
 	void payCancelledReturns409WithoutGatewayCall() {

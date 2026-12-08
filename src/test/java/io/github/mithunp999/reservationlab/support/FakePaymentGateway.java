@@ -14,10 +14,13 @@ public class FakePaymentGateway implements PaymentGateway {
 	private final List<ChargeRequest> calls = new CopyOnWriteArrayList<>();
 	private final AtomicInteger failuresLeft = new AtomicInteger();
 	private volatile boolean decline;
+	private volatile Runnable duringCharge = () -> {
+	};
 
 	@Override
 	public ChargeResult charge(ChargeRequest request) {
 		calls.add(request);
+		duringCharge.run();
 		if (failuresLeft.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
 			throw new IllegalStateException("simulated gateway failure");
 		}
@@ -27,6 +30,11 @@ public class FakePaymentGateway implements PaymentGateway {
 
 	public void declineCharges() {
 		decline = true;
+	}
+
+	/** Runs inside every charge, before the gateway answers. */
+	public void duringCharge(Runnable action) {
+		duringCharge = action;
 	}
 
 	/** The next {@code n} charges are recorded, then throw. */
@@ -42,5 +50,7 @@ public class FakePaymentGateway implements PaymentGateway {
 		calls.clear();
 		failuresLeft.set(0);
 		decline = false;
+		duringCharge = () -> {
+		};
 	}
 }

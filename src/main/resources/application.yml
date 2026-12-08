@@ -13,6 +13,11 @@ gateway:
   # Callbacks whose X-Gateway-Timestamp is further than this from now (either way) are rejected as stale.
   webhook-tolerance: 300s
 spring:
+  datasource:
+    # Local docker-compose.yml database; real deployments override it.
+    url: jdbc:postgresql://localhost:5432/reservationlab
+    username: reservationlab
+    password: reservationlab
   jackson:
     deserialization:
       # Money is whole minor units: reject 10.9 instead of silently cutting it to 10.
