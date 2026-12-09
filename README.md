@@ -8,7 +8,7 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 ## What this proves
 
-This suite proves that a customer can't be charged twice for one booking by retrying with the same Idempotency-Key, by paying from two tabs at once with different keys, or by the gateway sending the same callback twice. One rarer path is listed under Known issue and is fixed next. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, bookings, keys and processed events are stored in Postgres and survive a restart, and all 187 tests run on every push against a real Postgres, with results in the live report above.
+This suite proves that a customer can't be charged twice for one booking by retrying with the same Idempotency-Key, by paying from two tabs at once with different keys, by the gateway sending the same callback twice, or by a late failure arriving after another payment has claimed the booking. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, bookings, keys and processed events are stored in Postgres and survive a restart, and all 194 tests run on every push against a real Postgres, with results in the live report above.
 
 ## Bugs these tests caught
 
@@ -17,6 +17,8 @@ This suite proves that a customer can't be charged twice for one booking by retr
 **10.9 minor units became 10.** Money is `long` minor units, but by default Jackson accepted `"amountMinor": 10.9` and quietly cut it to 10, so the charge went through with 201. A row in `PaymentApiTest.invalidBodyReturns400` caught it. `spring.jackson.deserialization.accept-float-as-int: false` makes it a 400; remove that line and the row fails again (expected 400, got 201).
 
 **A retry after a callback charged again.** A payment that gets a 503 is retried by the client with the same key. If the gateway's callback had already settled the booking (CONFIRMED or back to HELD), that retry still called the gateway. Spotted while building slice 7b and logged as a known gap; fixed in slice 7c. `ResumeAfterCallbackApiTest` fails against the 7b `PaymentService` (all three retries charge again and return 201) and passes now.
+
+**A late failure freed another payment's claim.** Key A's charge is slow. Meanwhile A's FAILED callback frees the booking, and key B claims it and charges. Then A's 402 is handled, or a second FAILED event for A arrives, and the booking goes back to `HELD` because the release only checked the status. A third key could then charge again. Now the booking records which payment owns the claim (`claimed_by`), and every write after a claim is `UPDATE ... WHERE id = ? AND status = 'PAYMENT_PENDING' AND claimed_by = ?`, so a payment that lost the claim changes 0 rows. `LateFailureClaimTest` runs the whole sequence inside the slow charge, without sleeps. On the old code it failed (expected `PAYMENT_PENDING`, was `HELD`; and A's late gatewayRef overwrote B's). It passes now, and fails again with `AND claimed_by = ?` removed.
 
 ![Allure report: one payment test with its HTTP exchange](docs/allure-payment-test.png)
 
@@ -50,8 +52,8 @@ stateDiagram-v2
     HELD --> PAYMENT_PENDING: payment claims the booking
     HELD --> CANCELLED: cancel
     HELD --> EXPIRED: hold time passed, applied on the next read
-    PAYMENT_PENDING --> CONFIRMED: SUCCEEDED callback
-    PAYMENT_PENDING --> HELD: 402 decline or FAILED callback
+    PAYMENT_PENDING --> CONFIRMED: SUCCEEDED callback for the owning payment
+    PAYMENT_PENDING --> HELD: 402 decline or FAILED callback for the owning payment
     CONFIRMED --> [*]
     CANCELLED --> [*]
     EXPIRED --> [*]
@@ -65,16 +67,16 @@ sequenceDiagram
     participant A as API
     participant G as Gateway
     C->>A: POST /bookings/{id}/payments, Idempotency-Key K
-    A->>A: claim key K, claim booking HELD to PAYMENT_PENDING
+    A->>A: claim key K (payment P), claim booking HELD to PAYMENT_PENDING, owned by P
     loop up to 3 attempts on 5xx or timeout
-        A->>G: POST /v1/charges, Idempotency-Key K
+        A->>G: POST /v1/charges, Idempotency-Key K, paymentId P
     end
     G-->>A: 201 PENDING
     A-->>C: 201 Payment, stored under K
     Note over G,A: later
-    G->>A: POST /webhooks/payment-gateway SUCCEEDED
+    G->>A: POST /webhooks/payment-gateway SUCCEEDED, paymentId P
     A->>A: check signature and timestamp, claim eventId
-    A->>A: PAYMENT_PENDING to CONFIRMED
+    A->>A: PAYMENT_PENDING to CONFIRMED, only while P owns the booking
     A-->>G: 200 APPLIED
     C->>A: retry with the same key K
     A-->>C: stored 201, Idempotent-Replayed true, no second charge
@@ -82,7 +84,7 @@ sequenceDiagram
 
 ## Test strategy
 
-187 tests in the latest `clean verify` (each parameterised case and repetition counts once).
+194 tests in the latest `clean verify` (each parameterised case and repetition counts once).
 
 - **Unit (state machine, fake clock):** `BookingStatus`, `Booking`, expiry and webhook timestamp freshness. Where time matters, a `MutableClock` is moved forward instead of waiting. The rules are checked without HTTP.
 - **Persistence (Testcontainers):** one real Postgres 17 for the whole run, with empty tables before each test. The Flyway migration runs on an empty database, two racing inserts of one event id are decided by the primary key, and after an app restart a paid booking is still `CONFIRMED`, its key replays and its callback is a duplicate.
@@ -90,6 +92,7 @@ sequenceDiagram
 - **Gateway (WireMock):** the real HTTP client against a stubbed gateway: 500 then 201, a response slower than the read timeout, 402, and retries exhausted to 503. Timeouts and retries only show up on a real socket.
 - **Callbacks:** HMAC signature, replay window (±300s, edited timestamp, missing timestamp), duplicate and 10 concurrent deliveries of one event, plus a WireMock end-to-end test where the stubbed gateway itself posts the webhook twice. A callback must apply exactly once, and only when it is genuine and fresh.
 - **Idempotency:** the same key in sequence and 10 at once, 10 different keys at once, and a retry after a callback already settled the booking. Each one checks that the gateway is called once.
+- **Claim ownership:** a late 402, a late FAILED or SUCCEEDED callback, a late gatewayRef and a retry from a payment that lost the claim each leave the current owner's booking untouched. A SUCCEEDED for a stale payment is logged at WARN.
 
 ## Run it
 
@@ -129,14 +132,11 @@ jwebserver -p 8090 -d "$PWD\target\site\allure-maven-plugin"
 
 Then open http://localhost:8090. The report is in `target\site\allure-maven-plugin\index.html`, but it loads its data over HTTP, so it needs a server (`jwebserver` ships with the JDK); stop it with Ctrl+C. Keep `clean`: an old report folder can make the next `allure:report` fail on Windows.
 
-## Known issue (fix next)
-
-**A late failure can release another charge's claim.** Key A's charge fails and its FAILED callback frees the booking. Key B claims it and charges. If A's slow 402 is handled only now, or a second FAILED event arrives for A, it frees B's claim, and a third key can charge again. Releasing a booking checks its status, not which charge owns it.
-
 ## Not yet
 
 - Recovery after a crash during a charge: the key stays `IN_PROGRESS`, so retries with it get 409.
 - Cleanup of old idempotency keys and event ids.
+- Refunds: a SUCCEEDED callback for a payment that no longer owns the booking means money was taken; today it is only logged at WARN.
 - Contract tests (Pact) for the gateway.
 - A flaky-test lab.
 - UI tests (Playwright).

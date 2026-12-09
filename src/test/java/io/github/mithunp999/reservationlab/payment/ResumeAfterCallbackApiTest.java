@@ -80,8 +80,23 @@ class ResumeAfterCallbackApiTest extends ApiTestBase {
 		assertReplayIdentical(retry);
 	}
 
+	@Test
+	@Story("Resume after callback")
+	@DisplayName("FAILED callback, another key pays, then a retry with the same key: 402 without charging, the other key keeps the booking")
+	void failedCallbackThenAnotherKeyPaysThenRetryReturns402() {
+		callback("FAILED");
+		String other = pay(id, VALID, "key-2").then().statusCode(201).extract().path("paymentId");
+
+		Response retry = pay(id, VALID, KEY);
+
+		retry.then().statusCode(402).body("code", equalTo("PAYMENT_DECLINED"));
+		assertStatus(id, "PAYMENT_PENDING");
+		assertThat(storedBooking(id).claimedBy()).hasToString(other);
+		assertThat(gateway.calls()).hasSize(2);
+	}
+
 	private void callback(String status) {
-		signedCallback(event("evt-1", id, status)).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, lastPaymentId(), status)).then().statusCode(200).body("result", equalTo("APPLIED"));
 	}
 
 	/** The retry finished the key: the same key again replays the same response and still never charges. */

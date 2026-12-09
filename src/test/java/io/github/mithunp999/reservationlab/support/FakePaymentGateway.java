@@ -20,11 +20,13 @@ public class FakePaymentGateway implements PaymentGateway {
 	@Override
 	public ChargeResult charge(ChargeRequest request) {
 		calls.add(request);
+		// Numbered when recorded, so a charge nested inside another one's duringCharge keeps its own ref.
+		String gatewayRef = "fake-ref-" + calls.size();
 		duringCharge.run();
 		if (failuresLeft.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
 			throw new IllegalStateException("simulated gateway failure");
 		}
-		return new ChargeResult("fake-ref-" + calls.size(),
+		return new ChargeResult(gatewayRef,
 				decline ? ChargeResult.Status.DECLINED : ChargeResult.Status.PENDING);
 	}
 

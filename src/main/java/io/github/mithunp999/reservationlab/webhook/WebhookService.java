@@ -40,14 +40,24 @@ public class WebhookService {
 		return apply(event);
 	}
 
-	/** Compare-and-set with retry, like BookingService.update: a lost race re-reads and re-checks the status. */
+	/**
+	 * Compare-and-set with retry, like BookingService.update. The read decides IGNORED; the owner guard in
+	 * replaceIfClaimedBy keeps the write safe if the claim changes after it, and the retry then lands on IGNORED.
+	 */
 	private Outcome apply(GatewayEvent event) {
 		while (true) {
 			Booking stored = find(event);
-			if (stored.status() != BookingStatus.PAYMENT_PENDING) {
-				// Never revive EXPIRED/CANCELLED or flip CONFIRMED.
-				log.info("Ignoring gateway event {} ({}) for booking {} in status {}", event.eventId(),
-						event.status(), stored.id(), stored.status());
+			boolean owner = event.paymentId().equals(stored.claimedBy());
+			if (!owner && event.status() == GatewayEvent.Status.SUCCEEDED) {
+				log.warn("Gateway event {}: SUCCEEDED for payment {}, which does not own booking {} (status {}). "
+						+ "Money was taken for a stale payment; it needs a refund", event.eventId(), event.paymentId(),
+						stored.id(), stored.status());
+				return Outcome.IGNORED;
+			}
+			if (!owner || stored.status() != BookingStatus.PAYMENT_PENDING) {
+				// Never revive EXPIRED/CANCELLED, flip CONFIRMED, or touch another payment's claim.
+				log.info("Ignoring gateway event {} ({}) for payment {} on booking {} in status {}", event.eventId(),
+						event.status(), event.paymentId(), stored.id(), stored.status());
 				return Outcome.IGNORED;
 			}
 			// SUCCEEDED confirms even past holdExpiresAt (the money moved). FAILED goes back to HELD, and lazy expiry
@@ -55,7 +65,7 @@ public class WebhookService {
 			Booking next = event.status() == GatewayEvent.Status.SUCCEEDED
 					? stored.paymentSucceeded().withGatewayRef(event.gatewayRef())
 					: stored.paymentFailed();
-			if (repository.replace(stored, next)) {
+			if (repository.replaceIfClaimedBy(event.paymentId(), next)) {
 				return Outcome.APPLIED;
 			}
 		}

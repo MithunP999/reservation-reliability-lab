@@ -136,3 +136,17 @@
 - Tests: one static Postgres container (`PostgresTestSupport`), pool size 5 per context, TRUNCATE before each test.
 - Known issue, slice 10: a late failure can release another charge's claim. Also open: a crash during a charge leaves its key IN_PROGRESS; no cleanup of old rows.
 - `.\mvnw.cmd -B clean verify` -> BUILD SUCCESS, 187 tests.
+
+## Slice 10: claim ownership (branch `slice-10-claim-ownership`, issue #22)
+
+- Branched from `origin/main` (33f8aad, slice 9 merged as PR #21).
+- `V2__claim_ownership.sql` (Max's part): `bookings.claimed_by uuid NULL`, the payment_id that owns the claim, with CHECK `claimed_by IS NULL OR status IN ('PAYMENT_PENDING', 'CONFIRMED')`. V1 untouched.
+- Claiming sets `claimed_by`; HELD clears it; CONFIRMED keeps it (who paid). New `BookingRepository.replaceIfClaimedBy(paymentId, updated)`: `WHERE id AND status = 'PAYMENT_PENDING' AND claimed_by = :paymentId`, checked by row count. Every write after a claim goes through it (402 release, gatewayRef store, FAILED, SUCCEEDED); the generic `replace` throws IllegalStateException for a PAYMENT_PENDING booking.
+- Callbacks now name the payment: the charge sends `paymentId` as a merchant reference, the gateway echoes it in the HMAC-signed callback, and `GatewayEvent.paymentId` is required (missing -> 400). A callback for a payment that doesn't own the booking: 200 IGNORED, event recorded, booking untouched; a SUCCEEDED one is logged at WARN (needs a refund).
+- RESUME (same key after a 503) charges or returns 201 only if its payment still owns the booking; otherwise 402. This closes the 7c edge (a retry returned another key's result).
+- Tests first: `LateFailureClaimTest` (race and stale write, run inside the slow charge via `FakePaymentGateway.duringCharge`, no sleeps). On the unguarded code both failed: expected PAYMENT_PENDING, was HELD; expected gatewayRef fake-ref-2, was fake-ref-1. Also: non-owner SUCCEEDED callback, wrong-owner and refused-`replace` repository tests, RESUME after another key claimed, missing paymentId row.
+- Existing tests: setup only (`event(...)` takes the payment id; `lastPaymentId()`, `storedBooking()` helpers). Two assertions got stricter (charge request and WireMock charge body include the payment id). The WireMock end-to-end test uses a test-only `WebhookTransformer` that echoes the payment id and signs. Fake gateway refs are numbered when a charge is recorded.
+- Mutation check: without `AND claimed_by = :paymentId`, both `LateFailureClaimTest` tests fail again. Restored.
+- Concurrency suite 20/20 each, plus `LateFailureClaimTest` 2/2.
+- Out of scope: refunds for a stale SUCCEEDED, crash during a charge, cleanup of old keys and events.
+- `.\mvnw.cmd -B clean verify allure:report` -> BUILD SUCCESS, 194 tests, report generated.

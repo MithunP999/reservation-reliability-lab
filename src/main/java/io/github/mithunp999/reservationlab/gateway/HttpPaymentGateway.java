@@ -32,7 +32,8 @@ public class HttpPaymentGateway implements PaymentGateway {
 			return restClient.post()
 					.uri("/v1/charges")
 					.header("Idempotency-Key", request.idempotencyKey())
-					.body(new ChargeBody(request.bookingId(), request.amountMinor(), request.currency()))
+					.body(new ChargeBody(request.bookingId(), request.paymentId(), request.amountMinor(),
+							request.currency()))
 					.retrieve()
 					.body(ChargeResult.class);
 		}
@@ -45,6 +46,6 @@ public class HttpPaymentGateway implements PaymentGateway {
 		}
 	}
 
-	record ChargeBody(UUID reference, long amountMinor, String currency) {
+	record ChargeBody(UUID reference, UUID paymentId, long amountMinor, String currency) {
 	}
 }

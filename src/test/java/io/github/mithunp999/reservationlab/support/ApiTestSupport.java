@@ -72,10 +72,11 @@ public abstract class ApiTestSupport extends PostgresTestSupport {
 		given().get("/bookings/{id}", bookingId).then().statusCode(200).body("status", equalTo(status));
 	}
 
-	protected static byte[] event(String eventId, String reference, String status) {
+	/** {@code paymentId} is the merchant reference the gateway echoes from the charge. */
+	protected static byte[] event(String eventId, String reference, String paymentId, String status) {
 		return """
-				{"eventId": "%s", "reference": "%s", "gatewayRef": "gw-1", "status": "%s"}"""
-				.formatted(eventId, reference, status).getBytes(StandardCharsets.UTF_8);
+				{"eventId": "%s", "reference": "%s", "paymentId": "%s", "gatewayRef": "gw-1", "status": "%s"}"""
+				.formatted(eventId, reference, paymentId, status).getBytes(StandardCharsets.UTF_8);
 	}
 
 	/** The test clock's now, as an X-Gateway-Timestamp value. */
