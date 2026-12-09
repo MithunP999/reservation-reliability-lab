@@ -76,7 +76,7 @@ class GatewayRetryApiTest extends ApiTestSupport {
 			wireMock.stubFor(WireMock.post("/warmup").willReturn(WireMock.ok()));
 			await().atMost(Duration.ofSeconds(10)).ignoreExceptions()
 					.until(() -> paymentGatewayRestClient.post().uri("/warmup")
-							.body(new HttpPaymentGateway.ChargeBody(UUID.randomUUID(), 1, "INR"))
+							.body(new HttpPaymentGateway.ChargeBody(UUID.randomUUID(), UUID.randomUUID(), 1, "INR"))
 							.retrieve().toBodilessEntity().getStatusCode().is2xxSuccessful());
 			wireMock.resetAll();
 			warmedUp = true;
@@ -92,12 +92,14 @@ class GatewayRetryApiTest extends ApiTestSupport {
 				.willReturn(WireMock.serverError()).willSetStateTo("recovered"));
 		wireMock.stubFor(charge().inScenario("flaky").whenScenarioStateIs("recovered").willReturn(created()));
 
-		pay(id, VALID, KEY).then().statusCode(201).body("gatewayRef", equalTo("gw-1"));
+		String paymentId = pay(id, VALID, KEY).then().statusCode(201).body("gatewayRef", equalTo("gw-1")).extract()
+				.path("paymentId");
 
 		wireMock.verify(2, charges());
 		wireMock.verify(2, charges().withHeader("Idempotency-Key", WireMock.equalTo(KEY))
 				.withRequestBody(WireMock.equalToJson("""
-						{"reference": "%s", "amountMinor": 150000, "currency": "INR"}""".formatted(id))));
+						{"reference": "%s", "paymentId": "%s", "amountMinor": 150000, "currency": "INR"}"""
+						.formatted(id, paymentId))));
 		assertThat(SLEEPS).containsExactly(Duration.ofMillis(200));
 		assertStatus(id, "PAYMENT_PENDING");
 	}

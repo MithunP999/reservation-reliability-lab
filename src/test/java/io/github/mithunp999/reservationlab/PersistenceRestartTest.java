@@ -36,9 +36,9 @@ class PersistenceRestartTest extends ApiTestBase {
 		try (var app = startApp()) {
 			held = createHeld();
 			paid = createHeld();
-			succeeded = event("evt-1", paid, "SUCCEEDED");
 			first = pay(paid, VALID, "key-1");
 			first.then().statusCode(201);
+			succeeded = event("evt-1", paid, first.path("paymentId"), "SUCCEEDED");
 			signedCallback(succeeded).then().statusCode(200).body("result", equalTo("APPLIED"));
 		}
 

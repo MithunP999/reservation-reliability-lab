@@ -59,7 +59,7 @@ public class PaymentService {
 					"This Idempotency-Key was already used for a different request");
 			case NEW -> {
 				try {
-					claimBooking(bookingId, request);
+					claimBooking(bookingId, owned.paymentId(), request);
 				}
 				catch (BookingNotFoundException e) {
 					return complete(key, owned, problem(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND", e, bookingId));
@@ -78,10 +78,18 @@ public class PaymentService {
 				// Note: a callback that lands after this check is still safe: the gateway sees the same idempotency key
 				// and deduplicates the charge.
 				Booking current = bookings.get(bookingId); // lazy expiry: HELD past the hold reads EXPIRED
+				// Another payment owning it means this one's charge failed and freed the booking first.
+				boolean mine = owned.paymentId().equals(current.claimedBy());
 				switch (current.status()) {
 					case PAYMENT_PENDING -> {
+						if (!mine) {
+							return complete(key, owned, declined(bookingId));
+						}
 					}
 					case CONFIRMED -> {
+						if (!mine) {
+							return complete(key, owned, declined(bookingId));
+						}
 						return complete(key, owned, HttpStatus.CREATED,
 								new Payment(owned.paymentId(), bookingId, current.gatewayRef(),
 									ChargeResult.Status.PENDING));
@@ -100,9 +108,9 @@ public class PaymentService {
 	}
 
 	/** Claim before charging: only the caller that wins HELD -> PAYMENT_PENDING may call the gateway. */
-	private void claimBooking(UUID bookingId, PaymentRequest request) {
+	private void claimBooking(UUID bookingId, UUID paymentId, PaymentRequest request) {
 		Booking current = bookings.get(bookingId);
-		Booking pending = current.startPayment(clock).withCharge(request.amountMinor(), request.currency());
+		Booking pending = current.startPayment(clock).withCharge(paymentId, request.amountMinor(), request.currency());
 		if (!repository.replace(current, pending)) {
 			throw new IllegalTransitionException(bookings.get(bookingId).status(), BookingStatus.PAYMENT_PENDING);
 		}
@@ -112,7 +120,8 @@ public class PaymentService {
 		ChargeResult result;
 		try {
 			// The client's key goes to the gateway, so a retry of this key is deduplicated there too.
-			result = gateway.charge(new ChargeRequest(bookingId, request.amountMinor(), request.currency(), key));
+			result = gateway.charge(
+					new ChargeRequest(bookingId, request.amountMinor(), request.currency(), key, owned.paymentId()));
 		}
 		catch (RuntimeException e) {
 			// Outcome unknown: the booking stays PAYMENT_PENDING and only this key may retry.
@@ -123,24 +132,23 @@ public class PaymentService {
 
 		if (result.status() == ChargeResult.Status.DECLINED) {
 			// Release the booking before storing the 402, so a client that has seen 402 can pay again with a new key.
-			updateIfPending(bookingId, Booking::paymentFailed);
+			updateIfPending(bookingId, owned.paymentId(), Booking::paymentFailed);
 			return complete(key, owned, declined(bookingId));
 		}
-		updateIfPending(bookingId, pending -> pending.withGatewayRef(result.gatewayRef()));
+		updateIfPending(bookingId, owned.paymentId(), pending -> pending.withGatewayRef(result.gatewayRef()));
 		return complete(key, owned, HttpStatus.CREATED,
 				new Payment(owned.paymentId(), bookingId, result.gatewayRef(), result.status()));
 	}
 
 	/**
-	 * A gateway callback can settle the booking before the charge response is handled. Then its result stands and there
-	 * is nothing to do here.
+	 * A gateway callback can settle the booking before the charge response is handled, and another payment may have
+	 * claimed it since. Either way the stored state stands: the status check skips a settled booking, and the SQL owner
+	 * guard in replaceIfClaimedBy changes 0 rows for a booking this payment no longer owns.
 	 */
-	// Note: this checks the status, not which charge owns the booking. If a callback released this charge and another
-	// key has claimed the booking since, this changes that key's claim.
-	private void updateIfPending(UUID bookingId, UnaryOperator<Booking> change) {
+	private void updateIfPending(UUID bookingId, UUID paymentId, UnaryOperator<Booking> change) {
 		Booking current = bookings.get(bookingId);
 		if (current.status() == BookingStatus.PAYMENT_PENDING) {
-			repository.replace(current, change.apply(current));
+			repository.replaceIfClaimedBy(paymentId, change.apply(current));
 		}
 	}
 

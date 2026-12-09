@@ -31,16 +31,18 @@ class PaymentApiTest extends ApiTestBase {
 	void payHeldReturns201AndPaymentPending() {
 		String id = createHeld();
 
-		pay(id, VALID, "key-1").then().statusCode(201)
+		String paymentId = pay(id, VALID, "key-1").then().statusCode(201)
 				.body("paymentId", notNullValue())
 				.body("bookingId", equalTo(id))
 				.body("gatewayRef", equalTo("fake-ref-1"))
-				.body("status", equalTo("PENDING"));
+				.body("status", equalTo("PENDING"))
+				.extract().path("paymentId");
 
 		assertStatus(id, "PAYMENT_PENDING");
-		// The gateway gets the client's Idempotency-Key, so a retry is deduplicated there too.
-		assertThat(gateway.calls())
-				.containsExactly(new ChargeRequest(UUID.fromString(id), 150000L, "INR", "key-1"));
+		// The gateway gets the client's Idempotency-Key, so a retry is deduplicated there too, and the payment id as
+		// the merchant reference it echoes in the callback.
+		assertThat(gateway.calls()).containsExactly(
+				new ChargeRequest(UUID.fromString(id), 150000L, "INR", "key-1", UUID.fromString(paymentId)));
 	}
 
 	@Test
@@ -62,7 +64,7 @@ class PaymentApiTest extends ApiTestBase {
 	void failedCallbackDuringDeclinedChargeStillReturns402() {
 		String id = createHeld();
 		gateway.declineCharges();
-		gateway.duringCharge(() -> signedCallback(event("evt-1", id, "FAILED")).then().statusCode(200)
+		gateway.duringCharge(() -> signedCallback(event("evt-1", id, lastPaymentId(), "FAILED")).then().statusCode(200)
 				.body("result", equalTo("APPLIED")));
 
 		pay(id, VALID, "key-1").then().statusCode(402).contentType("application/problem+json")
