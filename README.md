@@ -8,7 +8,7 @@ A booking + payment API built to show how double charges, retries and duplicate 
 
 ## What this proves
 
-This suite proves that a customer can't be charged twice for one booking by retrying with the same Idempotency-Key, by paying from two tabs at once with different keys, by the gateway sending the same callback twice, or by a late failure arriving after another payment has claimed the booking. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, bookings, keys and processed events are stored in Postgres and survive a restart, and all 194 tests run on every push against a real Postgres, with results in the live report above.
+This suite proves that a customer can't be charged twice for one booking by retrying with the same Idempotency-Key, by paying from two tabs at once with different keys, by the gateway sending the same callback twice, or by a late failure arriving after another payment has claimed the booking. It checks that a booking moves through the right states (HELD to PAYMENT_PENDING, then CONFIRMED or back to HELD) and only when the gateway callback says so. Every callback must carry a valid HMAC-SHA256 signature and a fresh timestamp, so forged or replayed callbacks are rejected. Hold expiry is tested with a controllable clock instead of sleeps, bookings, keys and processed events are stored in Postgres and survive a restart, and all 201 tests run on every push against a real Postgres, with results in the live report above.
 
 ## Bugs these tests caught
 
@@ -32,7 +32,7 @@ Every error is an RFC 9457 `application/problem+json` body with a `code` field.
 | `GET /bookings/{id}` | 200 | 404 `BOOKING_NOT_FOUND` |
 | `POST /bookings/{id}/cancel` | 200, booking `CANCELLED` | 404 `BOOKING_NOT_FOUND`, 409 `ILLEGAL_TRANSITION` |
 | `POST /bookings/{id}/payments` | 201, payment `PENDING`, booking `PAYMENT_PENDING` | 400 `VALIDATION_FAILED`, 400 `IDEMPOTENCY_KEY_REQUIRED`, 402 `PAYMENT_DECLINED`, 404 `BOOKING_NOT_FOUND`, 409 `ILLEGAL_TRANSITION`, 409 `IDEMPOTENCY_IN_PROGRESS`, 422 `IDEMPOTENCY_KEY_REUSED`, 503 `GATEWAY_UNAVAILABLE` |
-| `POST /webhooks/payment-gateway` | 200 `{"result": "APPLIED" \| "DUPLICATE" \| "IGNORED"}` | 400 `VALIDATION_FAILED`, 401 `INVALID_SIGNATURE`, 401 `STALE_EVENT`, 404 `BOOKING_NOT_FOUND` |
+| `POST /webhooks/payment-gateway` | 200 `{"result": "APPLIED" \| "DUPLICATE" \| "IGNORED"}` | 400 `VALIDATION_FAILED` (the body must include `paymentId`, echoed from the charge), 401 `INVALID_SIGNATURE`, 401 `STALE_EVENT`, 404 `BOOKING_NOT_FOUND` |
 | `GET /actuator/health` | 200 `{"status": "UP"}` | |
 
 | Header | Direction | Meaning |
@@ -84,7 +84,7 @@ sequenceDiagram
 
 ## Test strategy
 
-194 tests in the latest `clean verify` (each parameterised case and repetition counts once).
+201 tests in the latest `clean verify` (each parameterised case and repetition counts once). The deliberately flaky lab tests are not part of it.
 
 - **Unit (state machine, fake clock):** `BookingStatus`, `Booking`, expiry and webhook timestamp freshness. Where time matters, a `MutableClock` is moved forward instead of waiting. The rules are checked without HTTP.
 - **Persistence (Testcontainers):** one real Postgres 17 for the whole run, with empty tables before each test. The Flyway migration runs on an empty database, two racing inserts of one event id are decided by the primary key, and after an app restart a paid booking is still `CONFIRMED`, its key replays and its callback is a duplicate.
@@ -132,13 +132,16 @@ jwebserver -p 8090 -d "$PWD\target\site\allure-maven-plugin"
 
 Then open http://localhost:8090. The report is in `target\site\allure-maven-plugin\index.html`, but it loads its data over HTTP, so it needs a server (`jwebserver` ships with the JDK); stop it with Ctrl+C. Keep `clean`: an old report folder can make the next `allure:report` fail on Windows.
 
+## Flaky-test lab
+
+Five real flaky patterns against this app: timing, test order, async, time zone and unordered SQL. Each has a deliberately flaky test, tagged `flaky-lab` and never run by `verify`, and a fixed test in the normal suite. The `flaky-lab` workflow runs the flaky tests nightly in three time zones, with reruns, and reports which ones flaked in its summary. A broken lab fails the job; flakes don't. [docs/flaky-lab.md](docs/flaky-lab.md) has the symptom, how it was detected, the root cause, the fix and the lesson for each case, plus the quarantine policy.
+
 ## Not yet
 
 - Recovery after a crash during a charge: the key stays `IN_PROGRESS`, so retries with it get 409.
 - Cleanup of old idempotency keys and event ids.
 - Refunds: a SUCCEEDED callback for a payment that no longer owns the booking means money was taken; today it is only logged at WARN.
 - Contract tests (Pact) for the gateway.
-- A flaky-test lab.
 - UI tests (Playwright).
 - Webhook secret rotation.
 - Mutation testing (PIT).

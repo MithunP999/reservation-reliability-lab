@@ -63,7 +63,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		String id = pending();
 		clock.advance(PAST_HOLD);
 
-		signedCallback(event("evt-1", id, lastPaymentId(), "SUCCEEDED")).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, lastPaymentId(), "SUCCEEDED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
 
 		assertStatus(id, "CONFIRMED");
 	}
@@ -75,7 +76,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		String id = pending();
 		clock.advance(PAST_HOLD);
 
-		signedCallback(event("evt-1", id, lastPaymentId(), "FAILED")).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, lastPaymentId(), "FAILED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
 
 		assertStatus(id, "EXPIRED");
 	}
@@ -128,7 +130,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void succeededForPaymentThatLostTheClaimIsIgnored(CapturedOutput output) {
 		String id = pending();
 		String paymentA = lastPaymentId();
-		signedCallback(event("evt-1", id, paymentA, "FAILED")).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, paymentA, "FAILED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
 		String paymentB = pay(id, OTHER).then().statusCode(201).extract().path("paymentId");
 		Booking before = storedBooking(id);
 		byte[] stale = event("evt-2", id, paymentA, "SUCCEEDED");
@@ -144,6 +147,22 @@ class GatewayCallbackApiTest extends ApiTestBase {
 		signedCallback(event("evt-3", id, paymentB, "SUCCEEDED")).then().statusCode(200)
 				.body("result", equalTo("APPLIED"));
 		assertStatus(id, "CONFIRMED");
+	}
+
+	@Test
+	@Story("Claim ownership")
+	@DisplayName("FAILED from the payment that already confirmed the booking: IGNORED, the booking stays CONFIRMED")
+	void failedAfterOwnerConfirmedIsIgnored() {
+		String id = pending();
+		String paymentId = lastPaymentId();
+		signedCallback(event("evt-1", id, paymentId, "SUCCEEDED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
+
+		signedCallback(event("evt-2", id, paymentId, "FAILED")).then().statusCode(200)
+				.body("result", equalTo("IGNORED"));
+
+		assertStatus(id, "CONFIRMED");
+		assertThat(storedBooking(id).claimedBy()).hasToString(paymentId);
 	}
 
 	@Test
@@ -182,7 +201,8 @@ class GatewayCallbackApiTest extends ApiTestBase {
 	void freshTimestampIsApplied() {
 		String id = pending();
 
-		signedCallback(event("evt-1", id, lastPaymentId(), "SUCCEEDED")).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, lastPaymentId(), "SUCCEEDED")).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
 
 		assertStatus(id, "CONFIRMED");
 	}

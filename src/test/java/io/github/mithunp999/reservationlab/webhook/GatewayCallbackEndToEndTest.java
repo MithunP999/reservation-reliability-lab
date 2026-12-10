@@ -10,8 +10,6 @@ import static org.mockito.Mockito.verify;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,24 +20,19 @@ import org.wiremock.spring.InjectWireMock;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
-import com.github.tomakehurst.wiremock.http.RequestMethod;
-import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 
 import io.github.mithunp999.reservationlab.booking.BookingRepository;
 import io.github.mithunp999.reservationlab.booking.BookingStatus;
 import io.github.mithunp999.reservationlab.support.ApiTestSupport;
+import io.github.mithunp999.reservationlab.support.EchoPaymentIdAndSign;
 import io.qameta.allure.Feature;
 import io.qameta.allure.Story;
-
-import org.wiremock.webhooks.WebhookDefinition;
-import org.wiremock.webhooks.WebhookTransformer;
-import org.wiremock.webhooks.Webhooks;
 
 /** Real {@link io.github.mithunp999.reservationlab.gateway.HttpPaymentGateway}; WireMock charges and calls back. */
 @Feature("Gateway callbacks")
 @DisplayName("Gateway callbacks end to end")
 @EnableWireMock(@ConfigureWireMock(name = "payment-gateway", baseUrlProperties = "gateway.base-url",
-		extensions = GatewayCallbackEndToEndTest.EchoPaymentIdAndSign.class))
+		extensions = EchoPaymentIdAndSign.class))
 class GatewayCallbackEndToEndTest extends ApiTestSupport {
 
 	private static final String VALID = """
@@ -70,8 +63,8 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 				.willReturn(WireMock.aResponse().withStatus(201).withHeader("Content-Type", "application/json")
 						.withBody("""
 								{"gatewayRef": "gw-1", "status": "PENDING"}"""))
-				.withServeEventListener("webhook", webhook(url, timestamp, json))
-				.withServeEventListener("webhook", webhook(url, timestamp, json)));
+				.withServeEventListener("webhook", EchoPaymentIdAndSign.callback(url, timestamp, json))
+				.withServeEventListener("webhook", EchoPaymentIdAndSign.callback(url, timestamp, json)));
 
 		pay(id, VALID, "key-1").then().statusCode(201);
 
@@ -101,35 +94,5 @@ class GatewayCallbackEndToEndTest extends ApiTestSupport {
 
 		signedCallback(body).then().statusCode(200).body("result", equalTo("APPLIED"));
 		assertStatus(id, "CONFIRMED");
-	}
-
-	private static WebhookDefinition webhook(String url, String timestamp, String json) {
-		return Webhooks.webhook().withMethod(RequestMethod.POST).withUrl(url)
-				.withHeader("Content-Type", "application/json").withHeader("X-Gateway-Timestamp", timestamp)
-				.withBody(json);
-	}
-
-	/**
-	 * Our fake gateway's side of the contract: echo the merchant reference (paymentId) from the charge request in the
-	 * callback, then sign it as a real gateway would.
-	 */
-	public static class EchoPaymentIdAndSign implements WebhookTransformer {
-
-		static final String PAYMENT_ID = "{paymentId}";
-		private static final Pattern CHARGE_PAYMENT_ID = Pattern.compile("\"paymentId\"\\s*:\\s*\"([^\"]+)\"");
-
-		static volatile String secret;
-
-		@Override
-		public WebhookDefinition transform(ServeEvent serveEvent, WebhookDefinition webhook) {
-			Matcher charge = CHARGE_PAYMENT_ID.matcher(serveEvent.getRequest().getBodyAsString());
-			if (!charge.find()) {
-				throw new IllegalStateException("Charge request has no paymentId");
-			}
-			String body = webhook.getBody().replace(PAYMENT_ID, charge.group(1));
-			String timestamp = webhook.getHeaders().getHeader("X-Gateway-Timestamp").firstValue();
-			return webhook.withBody(body).withHeader("X-Gateway-Signature", WebhookSignature
-					.sign(WebhookSignature.payload(timestamp, body.getBytes(StandardCharsets.UTF_8)), secret));
-		}
 	}
 }
