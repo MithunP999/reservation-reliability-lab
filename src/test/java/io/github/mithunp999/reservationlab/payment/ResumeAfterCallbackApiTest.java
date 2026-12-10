@@ -82,7 +82,8 @@ class ResumeAfterCallbackApiTest extends ApiTestBase {
 
 	@Test
 	@Story("Resume after callback")
-	@DisplayName("FAILED callback, another key pays, then a retry with the same key: 402 without charging, the other key keeps the booking")
+	@DisplayName("FAILED callback, another key pays, then a retry with the same key: "
+			+ "402 without charging, the other key keeps the booking")
 	void failedCallbackThenAnotherKeyPaysThenRetryReturns402() {
 		callback("FAILED");
 		String other = pay(id, VALID, "key-2").then().statusCode(201).extract().path("paymentId");
@@ -96,7 +97,8 @@ class ResumeAfterCallbackApiTest extends ApiTestBase {
 	}
 
 	private void callback(String status) {
-		signedCallback(event("evt-1", id, lastPaymentId(), status)).then().statusCode(200).body("result", equalTo("APPLIED"));
+		signedCallback(event("evt-1", id, lastPaymentId(), status)).then().statusCode(200)
+				.body("result", equalTo("APPLIED"));
 	}
 
 	/** The retry finished the key: the same key again replays the same response and still never charges. */

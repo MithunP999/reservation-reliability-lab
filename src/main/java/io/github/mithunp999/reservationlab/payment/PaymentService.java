@@ -99,7 +99,8 @@ public class PaymentService {
 					}
 					default -> {
 						return complete(key, owned, problem(HttpStatus.CONFLICT, "ILLEGAL_TRANSITION",
-								new IllegalTransitionException(current.status(), BookingStatus.PAYMENT_PENDING), bookingId));
+								new IllegalTransitionException(current.status(), BookingStatus.PAYMENT_PENDING),
+								bookingId));
 					}
 				}
 			}

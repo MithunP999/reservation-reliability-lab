@@ -19,7 +19,7 @@ public abstract class PostgresTestSupport {
 	public static final String POOL_SIZE = "spring.datasource.hikari.maximum-pool-size=5";
 
 	@ServiceConnection
-	protected static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
+	public static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
 	static {
 		POSTGRES.start();

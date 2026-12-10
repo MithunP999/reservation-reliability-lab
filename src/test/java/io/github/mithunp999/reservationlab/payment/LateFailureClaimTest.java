@@ -34,7 +34,8 @@ class LateFailureClaimTest extends ApiTestBase {
 
 	@Test
 	@Story("Late failure")
-	@DisplayName("A's late 402 and a second FAILED for A leave B's claim alone: C gets 409, 2 charges, at most 1 success")
+	@DisplayName("A's late 402 and a second FAILED for A leave B's claim alone: "
+			+ "C gets 409, 2 charges, at most 1 success")
 	void lateFailureDoesNotFreeAnotherPaymentsClaim() {
 		String id = createHeld();
 		AtomicReference<Response> b = new AtomicReference<>();

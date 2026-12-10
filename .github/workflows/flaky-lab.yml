@@ -1,0 +1,56 @@
+name: flaky-lab
+
+# Runs only the deliberately flaky tests (@Tag("flaky-lab")) and reports which ones flaked.
+# Flakes are reported, never fatal; a broken lab (nothing ran) fails. See docs/flaky-lab.md.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    name: lab (${{ matrix.tz }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Three runs. Kiritimati (UTC+14) and GMT+12 (UTC-12) also make sure the time zone case fails in at least one.
+        tz: [UTC, Pacific/Kiritimati, Etc/GMT+12]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run the flaky-lab tests
+        # Failing tests are the point of this job: record Maven's exit code, don't fail the job on it.
+        continue-on-error: true
+        run: |
+          set +e
+          ./mvnw -B test -Dgroups=flaky-lab -Dsurefire.rerunFailingTestsCount=3 -Dsurefire.runOrder=random \
+            "-DargLine=-Duser.timezone=${{ matrix.tz }}"
+          code=$?
+          echo "Maven exit code (${{ matrix.tz }}): $code" >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: surefire-reports-${{ strategy.job-index }}
+          path: target/surefire-reports
+
+  summary:
+    needs: lab
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: surefire-reports-*
+          path: reports
+      # Exits 1 only when no flaky-lab test ran at all.
+      - run: python3 .github/scripts/flaky_summary.py reports

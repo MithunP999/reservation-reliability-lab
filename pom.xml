@@ -30,6 +30,9 @@
 		<java.version>21</java.version>
 		<!-- Seconds. The plugin's default of 60 can be too short on a slow machine. -->
 		<allure.report.timeout>300</allure.report.timeout>
+		<!-- Surefire's default for excludedGroups: the flaky lab and quarantined tests never run in verify or main CI.
+			A property, not plugin configuration, so the profile below can clear it. -->
+		<excludedGroups>flaky-lab,quarantine</excludedGroups>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -152,5 +155,19 @@
 			</plugin>
 		</plugins>
 	</build>
+	<profiles>
+		<!-- Asking for groups (-Dgroups=flaky-lab) runs exactly those, including tags excluded by default. -->
+		<profile>
+			<id>selected-groups</id>
+			<activation>
+				<property>
+					<name>groups</name>
+				</property>
+			</activation>
+			<properties>
+				<excludedGroups/>
+			</properties>
+		</profile>
+	</profiles>
 
 </project>
